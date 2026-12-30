@@ -42,9 +42,9 @@
 <tube name="InnerSSVesselBody" startphi="0" deltaphi="360" rmin="0" rmax="SSVInnerRadius" z="2*SSVHalfLengthInner" aunit="deg" lunit="cm" />
 
     <!-- EndCups -->
-<sphere name = "solidEndCapOuterSphere" rmin="EndCapsInnerRadius" rmax="EndCapsOuterRadius" deltaphi="360" deltatheta="57.087" aunit="deg" lunit= "cm"/>
+<sphere name = "solidEndCapOuterSphere" rmin="0" rmax="EndCapsOuterRadius" deltaphi="360" deltatheta="57.087" aunit="deg" lunit= "cm"/>
 
-<sphere name = "solidEndCapInnerSphere" rmin="EndCapsInnerRadius" rmax="EndCapsOuterRadius" deltaphi="360" deltatheta="57.087" aunit="deg" lunit= "cm"/>
+<sphere name = "solidEndCapInnerSphere" rmin="0" rmax="EndCapsInnerRadius" deltaphi="360" deltatheta="57.087" aunit="deg" lunit= "cm"/>
 
 
     <!-- Unions of Barrel + EndCaps -->
@@ -62,7 +62,7 @@
 </union>
 
 <union name="InnerSSV_BodyPlusEndCapsPart1" >
-  <first ref="OuterSSVesselBody" />
+  <first ref="InnerSSVesselBody" />
   <second ref="solidEndCapInnerSphere" />
   <position name="Position5" unit="cm" x="0" y="0" z="EndCapsShiftZ" />
   <rotation name="Rotation2" unit="deg" x="0" y="180" z="0" aunit="deg" />
@@ -70,7 +70,7 @@
 
 <union name="InnerSSV_BodyPlusEndCaps" >
   <first ref="InnerSSV_BodyPlusEndCapsPart1" />
-  <second ref="solidEndCapOuterSphere" />
+  <second ref="solidEndCapInnerSphere" />
   <position name="Position6" unit="cm" x="0" y="0" z="-EndCapsShiftZ" />
 </union>
 
