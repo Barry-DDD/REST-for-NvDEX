@@ -77,8 +77,7 @@ class GdmlPreprocessor : public TRestMetadata {
             char originDirectory[256];
             sprintf(originDirectory, "%s", getenv("PWD"));
             chdir(path.c_str());
-            TGeoManager* geo2 = new TGeoManager();
-            geo2->Import(outfilename.c_str());
+            TGeoManager* geo2 = TGeoManager::Import(outfilename.c_str());
             chdir(originDirectory);
             return geo2;
         }

@@ -1004,37 +1004,183 @@ void TRestG4Metadata::PrintMetadata()
 }
 
 ///////////////////////////////////////////////
-/// \brief Reads an input file produced by Decay0.
+/// \brief Reads a supported pre-generated particle file.
 ///
-/// The input file should contain the description of several
-/// pre-generated events, providing the names (or ids) of
-/// particles to be produced, their energy, and momentum.
-/// The particles and their properties are stored in a
-/// TRestParticleCollection which will be randomly accessed
-/// by the restG4 package.
+/// Supported inputs are legacy DECAY0 rows (5 columns), position-aware
+/// DECAY0 rows (8 columns), bxdecay0 1.0.0 event blocks, and a headerless
+/// one-particle-per-row table with columns px py pz x y z particleId.
+/// DECAY0 momentum values are in MeV/c and positions are in mm.
 ///
 /// \param fName The Decay0 filename located at
 /// REST_PATH/data/generator/
 ///
 void TRestG4Metadata::ReadEventDataFile(TString fName)
 {
-    string fullPathName = SearchFile((string)fName);
-    if (fullPathName == "")
+    const string fullPathName = SearchFile((string)fName);
+    if (fullPathName.empty())
+        throw std::runtime_error("Generator data file not found: " + string(fName.Data()));
+
+    ifstream probe(fullPathName.c_str());
+    if (!probe.is_open())
+        throw std::runtime_error("Cannot open generator data file: " + fullPathName);
+
+    bool bxDecay0 = false;
+    bool legacyDecay0 = false;
+    string line;
+    string firstDataLine;
+    while (getline(probe, line))
     {
-        error << "File not found : " << fName << endl;
-        error << "Decay0 generator file could not be found!!" << endl;
-        exit(1);
+        const size_t first = line.find_first_not_of(" \t\r");
+        if (first == string::npos) continue;
+        line = line.substr(first);
+
+        if (line.find("#!bxdecay0") == 0)
+        {
+            bxDecay0 = true;
+            break;
+        }
+        if (line.find("First event and full number of events:") != string::npos)
+        {
+            legacyDecay0 = true;
+            break;
+        }
+        if (line[0] != '#' && firstDataLine.empty())
+            firstDataLine = line;
     }
 
-    debug << "TRestG4Metadata::ReadGeneratorFile" << endl;
-    debug << "Full path generator file : " << fullPathName << endl;
-
-    // Prefer the extended format, then fall back to legacy formats.
-    if (!ReadDecay0FileWithPositionandTime(fullPathName))
+    if (bxDecay0)
     {
-        if (!ReadOldDecay0File(fullPathName))
-            ReadNewDecay0File(fullPathName);
+        if (!ReadNewDecay0File(fullPathName))
+            throw std::runtime_error("Could not read bxdecay0 file: " + fullPathName);
+        return;
     }
+
+    if (legacyDecay0)
+    {
+        int firstEvent = 0, eventCount = 0, particleCount = 0;
+        double eventTime = 0;
+        if (!(probe >> firstEvent >> eventCount >> firstEvent >> eventTime >> particleCount) ||
+            eventCount < 1 || particleCount < 1)
+            throw std::runtime_error("Invalid DECAY0 event header: " + fullPathName);
+
+        getline(probe, line);
+        do
+        {
+            if (!getline(probe, line))
+                throw std::runtime_error("Missing first particle row: " + fullPathName);
+        } while (line.find_first_not_of(" \t\r") == string::npos);
+
+        istringstream fields(line);
+        double value = 0;
+        int nFields = 0;
+        while (fields >> value) ++nFields;
+        if (nFields == 8)
+        {
+            if (!ReadDecay0FileWithPositionandTime(fullPathName))
+                throw std::runtime_error("Could not read position-aware DECAY0 file: " + fullPathName);
+            return;
+        }
+        if (nFields == 5)
+        {
+            if (!ReadOldDecay0File(fullPathName))
+                throw std::runtime_error("Could not read DECAY0 file: " + fullPathName);
+            return;
+        }
+        throw std::runtime_error("Unsupported DECAY0 particle row. Expected 5 or 8 columns in " + fullPathName);
+    }
+
+    // Headerless table format: px py pz x y z particleId.
+    if (!firstDataLine.empty())
+    {
+        istringstream fields(firstDataLine);
+        double value = 0;
+        int nFields = 0;
+        while (fields >> value) ++nFields;
+        if (nFields == 7)
+        {
+            if (!ReadSimpleParticleTableFile(fullPathName))
+                throw std::runtime_error("Could not read 7-column particle table: " + fullPathName);
+            return;
+        }
+    }
+
+    throw std::runtime_error("Unrecognized generator data format: " + fullPathName);
+}
+
+Int_t TRestG4Metadata::ReadSimpleParticleTableFile(TString fileName)
+{
+    ifstream infile(fileName.Data());
+    if (!infile.is_open())
+        throw std::runtime_error("Cannot open particle table: " + string(fileName.Data()));
+
+    string line;
+    Int_t lineNumber = 0;
+    Int_t eventCount = 0;
+    while (getline(infile, line))
+    {
+        ++lineNumber;
+        const size_t first = line.find_first_not_of(" \t\r");
+        if (first == string::npos) continue;
+        if (line[first] == '#') continue;
+
+        istringstream row(line);
+        Double_t momx, momy, momz, posx, posy, posz;
+        Int_t pID;
+        string extra;
+        if (!(row >> momx >> momy >> momz >> posx >> posy >> posz >> pID) || (row >> extra))
+        {
+            throw std::runtime_error("Expected 7 columns (px py pz x y z particleId) at " +
+                                     string(fileName.Data()) + ":" + to_string(lineNumber));
+        }
+
+        Double_t mass = 0, energy = -1;
+        const Double_t momentum2 = momx * momx + momy * momy + momz * momz;
+        TRestParticle particle;
+        if (pID == 1)
+        {
+            particle.SetParticleName("gamma");
+            particle.SetParticleCharge(0);
+            energy = TMath::Sqrt(momentum2);
+        }
+        else if (pID == 3)
+        {
+            particle.SetParticleName("e-");
+            particle.SetParticleCharge(-1);
+            mass = 0.511;
+            energy = TMath::Sqrt(momentum2 + mass * mass) - mass;
+        }
+        else if (pID == 47)
+        {
+            particle.SetParticleName("alpha");
+            particle.SetParticleCharge(2);
+            mass = 3727.5;
+            energy = TMath::Sqrt(momentum2 + mass * mass) - mass;
+        }
+        else
+        {
+            throw std::runtime_error("Unsupported particle id " + to_string(pID) +
+                                     " at " + string(fileName.Data()) + ":" + to_string(lineNumber));
+        }
+
+        particle.SetExcitationLevel(0);
+        particle.SetEnergy(1000. * energy);
+        particle.SetDirection(TVector3(momx, momy, momz).Unit());
+        particle.SetPosition(posx, posy, posz);
+        particle.SetTime(0);
+
+        TRestParticleCollection *collection = TRestParticleCollection::instantiate();
+        collection->RemoveParticles();
+        collection->AddParticle(particle);
+        fPrimaryGenerator.AddParticleCollection(collection);
+        ++eventCount;
+    }
+
+    if (eventCount == 0)
+        throw std::runtime_error("Particle table contains no events: " + string(fileName.Data()));
+
+    fPrimaryGenerator.SetSourcesFromParticleCollection(0);
+    cout << "Read " << eventCount << " one-particle events from " << fileName << endl;
+    return 1;
 }
 
 Int_t TRestG4Metadata::ReadNewDecay0File(TString fileName)
@@ -1076,20 +1222,24 @@ Int_t TRestG4Metadata::ReadNewDecay0File(TString fileName)
         particleCollection->RemoveParticles();
 
         int pos = -1;
-        while (!infile.eof() && pos == -1)
+        while (infile && pos == -1)
         {
             getline(infile, s);
-            pos = s.find("@event_start");
+            pos = s == "#@event_start" ? 0 : -1;
         }
 
+        if (!infile) throw std::runtime_error("Missing generator event");
         // Read the event start time and nuclide line.
-        getline(infile, s);
+        if (!getline(infile, s))
+            throw std::runtime_error("Missing bxdecay0 event time");
         std::stringstream eventStartLine(s);
         Double_t eventStartTime = 0;
-        eventStartLine >> eventStartTime;
+        if (!(eventStartLine >> eventStartTime))
+            throw std::runtime_error("Invalid bxdecay0 event time");
 
-        Int_t nParticles;
-        infile >> nParticles;
+        Int_t nParticles = 0;
+        if (!(infile >> nParticles) || nParticles < 1)
+            throw std::runtime_error("Invalid generator particle count");
         debug << "Number of particles : " << nParticles << endl;
 
         // cout << evID <<" "<< time <<" "<< nParticles <<" "<< endl;
@@ -1099,10 +1249,11 @@ Int_t TRestG4Metadata::ReadNewDecay0File(TString fileName)
             Int_t pID;
             Double_t momx, momy, momz, mass;
             Double_t energy = -1, momentum2;
-            TString pName;
+            std::string pName;
 
             Double_t particleTimeShift;
-            infile >> pID >> particleTimeShift >> momx >> momy >> momz >> pName;
+            if (!(infile >> pID >> particleTimeShift >> momx >> momy >> momz >> pName))
+                throw std::runtime_error("Invalid generator particle");
             particleTime += particleTimeShift;
 
             debug << " ---- New particle found --- " << endl;
@@ -1147,7 +1298,7 @@ Int_t TRestG4Metadata::ReadNewDecay0File(TString fileName)
             }
             else
             {
-                cout << "Particle id " << pID << " not recognized" << endl;
+                throw std::runtime_error("Unsupported bxdecay0 particle id: " + to_string(pID));
             }
 
             TVector3 momDirection(momx, momy, momz);
@@ -1355,15 +1506,14 @@ Int_t TRestG4Metadata::ReadDecay0FileWithPositionandTime(TString fileName)
         }
         std::getline(infile, s);
 
-        Double_t particleTime = eventStartTime;
         for (int i = 0; i < nParticles && !infile.eof(); ++i)
         {
             Int_t pID;
             Double_t momx, momy, momz;
-            Double_t particleTimeShift, posx, posy, posz;
+            Double_t emissionTime, posx, posy, posz;
             Double_t mass, energy = -1, momentum2;
 
-            // Read 8 columns: pID momx momy momz timeShift x y z.
+            // Read 8 columns: pID momx momy momz emissionTime x y z.
             do
             {
                 if (!std::getline(infile, s))
@@ -1373,7 +1523,7 @@ Int_t TRestG4Metadata::ReadDecay0FileWithPositionandTime(TString fileName)
             } while (s.find_first_not_of(" \t\r") == std::string::npos);
 
             std::stringstream particleLine(s);
-            if (!(particleLine >> pID >> momx >> momy >> momz >> particleTimeShift >> posx >> posy >> posz))
+            if (!(particleLine >> pID >> momx >> momy >> momz >> emissionTime >> posx >> posy >> posz))
             {
                 return 0;
             }
@@ -1387,7 +1537,9 @@ Int_t TRestG4Metadata::ReadDecay0FileWithPositionandTime(TString fileName)
                 std::cout << "Reading generator file : " << fileName << std::endl;
                 std::cout << "Total number of events : " << fGeneratorEvents << std::endl;
             }
-            particleTime += particleTimeShift;
+            // Eight-column NvDEx files store the emission time of each particle in seconds.
+            // Both electrons of a decay share the same time.
+            const Double_t particleTime = emissionTime;
 
             TRestParticle particle;
             //

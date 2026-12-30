@@ -1,3 +1,5 @@
+#include <limits>
+#include <stdexcept>
 ///______________________________________________________________________________
 ///______________________________________________________________________________
 ///______________________________________________________________________________
@@ -13,19 +15,15 @@
 #include "TRestSignalToHitsProcess.h"
 
 #include <TRestDetectorSetup.h>
-#include <TFile.h>
 #include <TMath.h>
-#include <TCanvas.h>
 #include <TGraph.h>
-#include <TFitResult.h>
+#include <TF1.h>
 #include <TFitResultPtr.h>
-#include <TF1Convolution.h>
-#include <TRestFFT.h>
-#include <TStyle.h>
-#include <TVirtualFitter.h>
-#include <Math/MinimizerOptions.h>
-#include <TMarker.h>
-#include <TLatex.h>
+#include <algorithm>
+#include <cmath>
+#include <numeric>
+#include <stdexcept>
+#include <vector>
 
 using namespace std;
 
@@ -52,7 +50,7 @@ TRestSignalToHitsProcess::TRestSignalToHitsProcess(char *cfgFileName)
 TRestSignalToHitsProcess::~TRestSignalToHitsProcess()
 {
     delete fHitsEvent;
-    delete fSignalEvent;
+    delete fInputEvent;
     // TRestSignalToHitsProcess destructor
 }
 
@@ -75,7 +73,7 @@ void TRestSignalToHitsProcess::LoadConfig(std::string cfgFilename, std::string n
 
     // If the parameters have no value it tries to obtain it from detector setup
 
-    if (fElectricField == PARAMETER_NOT_FOUND_DBL)
+    if (fRunInfo && fElectricField == PARAMETER_NOT_FOUND_DBL)
     {
         TRestDetectorSetup *detSetup = (TRestDetectorSetup *)this->GetDetectorSetup();
         if (detSetup != NULL)
@@ -99,6 +97,7 @@ void TRestSignalToHitsProcess::Initialize()
     fInputEvent = fSignalEvent;
     fOutputEvent = fHitsEvent;
 
+    fDriftVelocity = 0;
     fGas = NULL;
     fReadout = NULL;
 }
@@ -114,7 +113,7 @@ void TRestSignalToHitsProcess::InitProcess()
     // TRestEventProcess::InitProcess();
 
     fGas = (TRestGas *)this->GetGasMetadata();
-    if (fGas != NULL)
+    if (fGas != NULL && fSignalToHitMethod == "onlyIntegral")
     {
         if (fGasPressure <= 0)
             fGasPressure = fGas->GetPressure();
@@ -124,10 +123,7 @@ void TRestSignalToHitsProcess::InitProcess()
         if (fDriftVelocity <= 0)
             fDriftVelocity = fGas->GetDriftVelocity(fElectricField) * cmTomm;
     }
-    else
-    {
-        cout << "REST_WARNING. No TRestGas found in TRestRun." << endl;
-    }
+
 
     fReadout = (TRestReadout *)this->GetReadoutMetadata();
 
@@ -143,571 +139,237 @@ void TRestSignalToHitsProcess::BeginOfEventProcess() { fHitsEvent->Initialize();
 
 //______________________________________________________________________________
 
-Double_t TRestSignalToHitsProcess::fitFunction(Double_t *x, Double_t *par)
-{
-    Double_t peak1_value = par[0];
-    Double_t peak2_value = par[1];                                                             // in V
-    Double_t peak1_position = par[2];                                                          // in 4ms
-    Double_t peak2_position = par[3];                                                          // in 4ms
-    Double_t DriftLence = (par[3] - par[2]) * 21.8923 * 23.6305 / (23.6305 - 21.8923) * 0.004; // in cm
-    Double_t peak_width1 = std::sqrt(2 * 0.00127 * DriftLence / 23.6305) / 23.6305 * 250;      // of SeF5 in 4ms
-    Double_t peak_width2 = std::sqrt(2 * 0.00118 * DriftLence / 21.8923) / 21.8923 * 250;      // of SeF6 in 4ms
-    Double_t peak1 = peak1_value / (std::sqrt(2 * 3.14159) * peak_width1) * std::exp(-0.5 * std::pow((x[0] - peak1_position) / peak_width1, 2));
-    Double_t peak2 = peak2_value / (std::sqrt(2 * 3.14159) * peak_width2) * std::exp(-0.5 * std::pow((x[0] - peak2_position) / peak_width2, 2));
-    return (peak1 + peak2);
+Double_t TRestSignalToHitsProcess::DriftDistanceCm(Double_t sampleDifference) const {
+    return sampleDifference * fSamplingUs * 1.e-6 / (1. / fVelocity6 - 1. / fVelocity5);
 }
 
-Double_t TRestSignalToHitsProcess::fitFunction4Peaks(Double_t *x, Double_t *par)
-{
-    // 第一组双峰
-    Double_t peak1_value = par[0];
-    Double_t peak2_value = par[1];    // in V
-    Double_t peak1_position = par[2]; // in 4ms
-    Double_t peak2_position = par[3]; // in 4ms
-
-    Double_t DriftLence1 = (peak2_position - peak1_position) * 21.8923 * 23.6305 / (23.6305 - 21.8923) * 0.004; // in cm
-    Double_t peak_width1 = std::sqrt(2 * 0.00127 * DriftLence1 / 23.6305) / 23.6305 * 250;                      // of SeF5 in 4ms
-    Double_t peak_width2 = std::sqrt(2 * 0.00118 * DriftLence1 / 21.8923) / 21.8923 * 250;                      // of SeF6 in 4ms
-
-    Double_t peak1 = peak1_value / (std::sqrt(2 * 3.14159) * peak_width1) * std::exp(-0.5 * std::pow((x[0] - peak1_position) / peak_width1, 2));
-    Double_t peak2 = peak2_value / (std::sqrt(2 * 3.14159) * peak_width2) * std::exp(-0.5 * std::pow((x[0] - peak2_position) / peak_width2, 2));
-
-    // 第二组双峰
-    Double_t peak3_value = par[4];
-    Double_t peak4_value = par[5];    // in V
-    Double_t peak3_position = par[6]; // in 4ms
-    Double_t peak4_position = par[7]; // in 4ms
-
-    Double_t DriftLence2 = (peak4_position - peak3_position) * 21.8923 * 23.6305 / (23.6305 - 21.8923) * 0.004; // in cm
-    Double_t peak_width3 = std::sqrt(2 * 0.00127 * DriftLence2 / 23.6305) / 23.6305 * 250;                      // of SeF5 in 4ms
-    Double_t peak_width4 = std::sqrt(2 * 0.00118 * DriftLence2 / 21.8923) / 21.8923 * 250;                      // of SeF6 in 4ms
-
-    Double_t peak3 = peak3_value / (std::sqrt(2 * 3.14159) * peak_width3) * std::exp(-0.5 * std::pow((x[0] - peak3_position) / peak_width3, 2));
-    Double_t peak4 = peak4_value / (std::sqrt(2 * 3.14159) * peak_width4) * std::exp(-0.5 * std::pow((x[0] - peak4_position) / peak_width4, 2));
-
-    return (peak1 + peak2 + peak3 + peak4);
+Double_t TRestSignalToHitsProcess::fitFunction(Double_t* x, Double_t* par) const {
+    const double distance = DriftDistanceCm(par[3] - par[2]);
+    if (distance <= 0) return 0;
+    const double rate = 1.e6 / fSamplingUs;
+    const double fast = std::sqrt(2 * fDiffusion5 * distance / fVelocity5) / fVelocity5 * rate;
+    const double slow = std::sqrt(2 * fDiffusion6 * distance / fVelocity6) / fVelocity6 * rate;
+    return par[0] * Pulse(x[0], par[2], fast) + par[1] * Pulse(x[0], par[3], slow);
 }
 
-TRestEvent *TRestSignalToHitsProcess::ProcessEvent(TRestEvent *evInput)
-{
+Double_t TRestSignalToHitsProcess::Pulse(Double_t x, Double_t center, Double_t width) const {
+    if (!(width > 0)) return 0;
+    if (fFitResponse == "none") {
+        if (std::abs(x - center) > 36 * width) return 0;
+        return TMath::Gaus(x, center, width, true);
+    }
+    // A Gaussian arrival distribution convolved with a causal exponential response.
+    const double tau = fDecayUs / fSamplingUs;
+    const double dt = x - center - 0.5;
+    const double ratio = width / tau;
+    const double z = (ratio - dt / width) / std::sqrt(2.);
+    if (z > 20) {
+        // Avoid underflow when ROOT enables floating-point traps in its fitting thread.
+        if (std::abs(dt) > 36 * width) return 0;
+        const double offset = dt / width;
+        return std::exp(-0.5 * offset * offset) / (2 * std::sqrt(TMath::Pi()) * z);
+    }
+    if (dt / tau - 0.5 * ratio * ratio > 650) return 0;
+    return 0.5 * std::exp(0.5 * ratio * ratio - dt / tau) * std::erfc(z);
+}
 
-    fSignalEvent = (TRestSignalEvent *)evInput;
+Double_t TRestSignalToHitsProcess::fitFunction4Peaks(Double_t* x, Double_t* par) const {
+    return fitFunction(x, par) + fitFunction(x, par + 4);
+}
 
-    if (GetVerboseLevel() >= REST_Debug)
-        fSignalEvent->PrintEvent();
+std::vector<double> TRestSignalToHitsProcess::RiseSignal(const std::vector<double>& samples) const {
+    // A previous charge deposit contributes only its decayed remainder at the right edge.
+    // Subtract that remainder to measure the charge arriving within this interval.
+    const int count = samples.size(), half = fRiseHalfWindow;
+    std::vector<double> rise(count, 0.);
+    if (half >= count / 2) return rise;
+    const double decay = std::exp(-2. * half * fSamplingUs / fDecayUs);
+    for (int i = half; i < count - half; ++i)
+        rise[i] = samples[i + half] - decay * samples[i - half];
+    return rise;
+}
 
-    fHitsEvent->SetID(fSignalEvent->GetID());
-    fHitsEvent->SetSubID(fSignalEvent->GetSubID());
-    fHitsEvent->SetTimeStamp(fSignalEvent->GetTimeStamp());
-    fHitsEvent->SetSubEventTag(fSignalEvent->GetSubEventTag());
-
-    Int_t numberOfSignals = fSignalEvent->GetNumberOfSignals();
-    Int_t planeID, readoutChannel = -1, readoutModule;
-    Double_t totalEnergy = 0;
-
-    Double_t initialt1 = 0;
-    Double_t initialt2 = 0;
-    Double_t initialA1 = 0;
-    Double_t initialA2 = 0;
-
-    Double_t initialt3 = 0;
-    Double_t initialt4 = 0;
-    Double_t initialA3 = 0;
-    Double_t initialA4 = 0;
-
-    Int_t countofchannel = 0;
-
-    for (int n = 0; n < numberOfSignals; n++)
-    {
-        // cout << "Signal Number :" << n << "<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<<" << endl;
-        TRestSignal *sgnl = fSignalEvent->GetSignal(n);
-        Int_t signalID = sgnl->GetSignalID();
-        Double_t Max_value = sgnl->GetMaxPeakValue();
-        Double_t Pedestal = 0;
-        for (int i = 0; i < 100; i++)
-        {
-            Pedestal += sgnl->GetData(i) / 100;
+std::vector<int> TRestSignalToHitsProcess::FindPeaks(const std::vector<double>& waveform) const {
+    const auto rise = fPeakSearch == "rise" ? RiseSignal(waveform) : std::vector<double>();
+    const auto& samples = fPeakSearch == "rise" ? rise : waveform;
+    const double maximum = *std::max_element(samples.begin(), samples.end());
+    if (maximum <= 0 || maximum < fMinPeakHeight) return {};
+    double threshold = std::max(fMinPeakHeight, maximum * fPeakThreshold);
+    if (fPeakSearch == "rise" && fNoiseSigmaThreshold > 0) {
+        // Estimate the noise in the same compensated observable, using only pretrigger samples.
+        const int begin = fRiseHalfWindow;
+        const int end = std::min(int(samples.size()), fBaselineSamples) - fRiseHalfWindow;
+        if (end - begin >= 2) {
+            const double mean = std::accumulate(samples.begin() + begin, samples.begin() + end, 0.) / (end - begin);
+            double variance = 0;
+            for (int i = begin; i < end; ++i) variance += (samples[i] - mean) * (samples[i] - mean);
+            threshold = std::max(threshold, fNoiseSigmaThreshold * std::sqrt(variance / (end - begin)));
         }
-        Double_t Maxwithoutbaseline = Max_value - Pedestal;
-        // if (Maxwithoutbaseline < 7.5)
-        //     continue;
-        // countofchannel += 1;
-        // cout << "Maxwithoutbaseline = " << Maxwithoutbaseline << endl;
-        Int_t maxIndex = sgnl->GetMaxIndex(0, sgnl->GetNumberOfPoints());
-        Int_t start = maxIndex - 500;
-        Int_t end = maxIndex + 1000;
-        if (start < 0)
-            start = 0;
-        if (end > sgnl->GetNumberOfPoints())
-            end = sgnl->GetNumberOfPoints();
-        TRestSignal *newSignal = new TRestSignal();
-        // for (int i = start; i < end; i++)
-        for (int i = 0; i < 5000; i++)
-        {
-            newSignal->AddPoint(i, sgnl->GetData(i));
+    }
+    std::vector<int> peaks;
+    const int count = samples.size();
+    for (int i = 0; i < count; ++i) {
+        if (samples[i] < threshold || samples[i] <= 0) continue;
+        const int left = std::max(0, i - fFittingWindow);
+        const int right = std::min(count, i + fFittingWindow + 1);
+        if (std::max_element(samples.begin() + left, samples.begin() + right) != samples.begin() + i) continue;
+        const double leftMin = *std::min_element(samples.begin() + left, samples.begin() + i + 1);
+        const double rightMin = *std::min_element(samples.begin() + i, samples.begin() + right);
+        if (samples[i] - std::min(leftMin, rightMin) < fPeakProminence * maximum) continue;
+        if (!peaks.empty() && i - peaks.back() < fMinPeakSeparation &&
+            std::abs(samples[i] - samples[peaks.back()]) < fMergeThreshold * maximum) {
+            if (samples[i] > samples[peaks.back()]) peaks.back() = i;
+        } else {
+            peaks.push_back(i);
         }
-        Int_t nBins = newSignal->GetNumberOfPoints();
-        // cout << "points = " << nBins << endl;
+    }
+    return peaks;
+}
 
-        TRestFFT *fft = new TRestFFT();
-
-        fft->SetNfft(nBins);
-
-        fft->ForwardSignalFFT(newSignal, 0, 0);
-        double samplingRate = 250;   // 4ms 采样间隔，对应采样率 250Hz
-        double maxFrequency = 10000; // 设定要关注的最大频率，比如100Hz
-
-        int cutFrequencyHz = 50;                                       // 静态截止频率(Hz)
-        int cutFrequencyIndex = cutFrequencyHz * nBins / samplingRate; // 转换为索引
-        fft->ApplyLowPassFilter(cutFrequencyIndex);
-
-        fft->BackwardFFT();
-
-        fft->GetSignal(newSignal);
-        delete fft;
-        std::vector<double> time;
-        std::vector<double> signal;
-
-        for (int i = 0; i < nBins; i++)
-        {
-            time.push_back(i * (1.0 / samplingRate)); // 时间轴
-            signal.push_back(newSignal->GetData(i));  // 滤波后的信号值
+bool TRestSignalToHitsProcess::FitPeaks(const std::vector<double>& samples, const std::vector<int>& peaks,
+                                        std::vector<double>& parameters) const {
+    const int count = samples.size();
+    const int left = std::max(0, peaks.front() - fFitPadding);
+    const int right = std::min(count - 1, peaks.back() + fFitPadding);
+    const int pairs = peaks.size() == 2 ? 1 : 2;
+    if (right - left + 1 <= 4 * pairs) return false;
+    TGraph graph;
+    for (int i = left; i <= right; ++i) graph.SetPoint(i - left, i, samples[i]);
+    TF1 model("restIonFit", [this, pairs](double* x, double* p) {
+        return pairs == 1 ? fitFunction(x, p) : fitFunction4Peaks(x, p);
+    }, left, right, 4 * pairs);
+    model.AddToGlobalList(false);
+    const double maximum = *std::max_element(samples.begin(), samples.end());
+    for (int pair = 0; pair < pairs; ++pair) {
+        const int begin = pair == 0 ? 0 : int(peaks.size()) - 2;
+        const int a = peaks[begin], b = peaks[begin + 1];
+        const double middle = (a + b) / 2.;
+        const int offset = 4 * pair;
+        for (int k = 0; k < 2; ++k) {
+            const int index = begin + k, peak = peaks[index];
+            double height = samples[peak];
+            if (fPeakSearch == "rise") {
+                const int leftEdge = std::max(0, peak - fRiseHalfWindow);
+                const int rightEdge = std::min(count - 1, peak + fRiseHalfWindow);
+                height = samples[rightEdge] - samples[leftEdge] *
+                         std::exp(-(rightEdge - leftEdge) * fSamplingUs / fDecayUs);
+            }
+            if (fPeakSearch == "height" && fFitResponse == "response" && index > 0)
+                height -= samples[peaks[index - 1]] * std::exp(-(peak - peaks[index - 1]) * fSamplingUs / fDecayUs);
+            if (peaks.size() == 3 && index == 1) height *= 0.5;
+            model.SetParameter(offset + k, std::max(height, 0.01 * maximum));
+            model.SetParLimits(offset + k, 0., maximum * count);
+            model.SetParameter(offset + 2 + k, peak);
+            model.SetParLimits(offset + 2 + k, k == 0 ? left : middle, k == 0 ? middle : right);
         }
+    }
+    const TFitResultPtr result = graph.Fit(&model, "QNRWS");
+    if (int(result) != 0) return false;
+    parameters.assign(model.GetParameters(), model.GetParameters() + 4 * pairs);
+    return true;
+}
 
-        if (GetVerboseLevel() >= REST_Debug)
-            cout << "Searching readout coordinates for signal ID : " << signalID << endl;
-
-        fReadout->GetPlaneModuleChannel(signalID, planeID, readoutModule, readoutChannel);
-
-        if (readoutChannel == -1)
-        {
-            cout << "REST Warning : Readout channel not found for daq ID : " << signalID << endl;
+TRestEvent* TRestSignalToHitsProcess::ProcessEvent(TRestEvent* evInput) {
+    fHitsEvent->Initialize();
+    fSignalEvent = static_cast<TRestSignalEvent*>(evInput);
+    fHitsEvent->SetEventInfo(fSignalEvent);
+    for (int n = 0; n < fSignalEvent->GetNumberOfSignals(); ++n) {
+        auto* signal = fSignalEvent->GetSignal(n);
+        int count = signal->GetNumberOfPoints();
+        if (fMaxSamples > 0) count = std::min(count, fMaxSamples);
+        if (count < 2) continue;
+        int planeID = -1, moduleID = -1, channelID = -1;
+        fReadout->GetPlaneModuleChannel(signal->GetSignalID(), planeID, moduleID, channelID);
+        if (channelID < 0) continue;
+        auto* plane = fReadout->GetReadoutPlaneWithID(planeID);
+        const double x = plane->GetX(moduleID, channelID), y = plane->GetY(moduleID, channelID);
+        const double z = plane->GetPosition().Z(), direction = plane->GetPlaneVector().Z();
+        std::vector<double> samples(count);
+        for (int i = 0; i < count; ++i) samples[i] = signal->GetData(i);
+        const int baselineCount = std::min(fBaselineSamples, count);
+        const double baseline = baselineCount ? std::accumulate(samples.begin(), samples.begin() + baselineCount, 0.) /
+                                                    baselineCount : 0.;
+        for (auto& sample : samples) sample -= baseline;
+        const auto maximum = std::max_element(samples.begin(), samples.end());
+        if (*maximum <= 0 || *maximum < fMinPeakHeight) continue;
+        if (fNoiseSigmaThreshold > 0) {
+            if (baselineCount < 2) continue;
+            const double variance = std::inner_product(samples.begin(), samples.begin() + baselineCount,
+                                                       samples.begin(), 0.) / baselineCount;
+            if (*maximum <= fNoiseSigmaThreshold * std::sqrt(variance)) continue;
+        }
+        double integral = std::accumulate(samples.begin(), samples.end(), 0.) / fIntegralCalibration;
+        // The measured tail beyond the digitizer window is missing from the integral.
+        if (fCorrectTail && fFitResponse == "response")
+            integral += samples.back() * fDecayUs / (fSamplingUs * fIntegralCalibration);
+        const auto addHit = [&](double distance, double energy) {
+            if (!std::isfinite(distance) || distance < 0 || distance > plane->GetTotalDriftDistance() ||
+                !std::isfinite(energy) || energy <= 0) return;
+            fHitsEvent->AddHit(x, y, z + direction * distance, energy, 0, 0, moduleID, channelID);
+        };
+        const auto integrate = [&]() {
+            if (fDriftVelocity <= 0) throw std::invalid_argument("Integral reconstruction requires driftVelocity");
+            addHit(signal->GetTime(maximum - samples.begin()) * fDriftVelocity, integral);
+        };
+        if (fSignalToHitMethod == "onlyIntegral") {
+            integrate();
             continue;
         }
-        /////////////////////////////////////////////////////////////////////////
-
-        TRestReadoutPlane *plane = fReadout->GetReadoutPlaneWithID(planeID);
-
-        // For the moment this will only be valid for a TPC with its axis (field
-        // direction) being in z
-        Double_t fieldZDirection = plane->GetPlaneVector().Z();
-        Double_t zPosition = plane->GetPosition().Z();
-        Double_t x = plane->GetX(readoutModule, readoutChannel);
-        Double_t y = plane->GetY(readoutModule, readoutChannel);
-
-        if (fSignalToHitMethod == "onlyIntegral")
-        {
-            // cout << "signal number :" << n << endl;
-            Double_t time = sgnl->GetMaxPeakTime();
-
-            Double_t distanceToPlane = time * fDriftVelocity / 10;
-
-            Double_t z = zPosition + fieldZDirection * distanceToPlane;
-            Double_t energy = 0;
-            for (int i = 0; i < nBins; i++)
-            {
-                energy += (sgnl->GetData(i) - Pedestal) / 428.4553928611088; // This value is the integral of the responce function  over the interval (0, 2500).
+        std::vector<double> filtered = samples;
+        if (fLowPassHz > 0 && fLowPassHz < 0.5e6 / fSamplingUs && fFilterType == "gaussian") {
+            // A symmetric Gaussian has no oscillatory sidelobes at sharp pulse edges.
+            const double sigma = std::sqrt(std::log(2.)) * 1.e6 / (2 * TMath::Pi() * fLowPassHz * fSamplingUs);
+            const int radius = int(std::min(double(count - 1), std::ceil(4 * sigma)));
+            std::vector<double> kernel(radius + 1);
+            for (int j = 0; j <= radius; ++j) kernel[j] = std::exp(-0.5 * j * j / (sigma * sigma));
+            for (int i = 0; i < count; ++i) {
+                double sum = 0, weight = 0;
+                for (int j = std::max(0, i - radius); j <= std::min(count - 1, i + radius); ++j) {
+                    const double w = kernel[std::abs(i - j)];
+                    sum += w * samples[j];
+                    weight += w;
+                }
+                filtered[i] = sum / weight;
             }
-            totalEnergy += energy;
-            fHitsEvent->AddHit(x, y, z, energy, 0, 0, (Short_t)readoutModule, (Short_t)readoutChannel);
+        } else if (fLowPassHz > 0 && fLowPassHz < 0.5e6 / fSamplingUs) {
+            TRestSignal waveform;
+            for (int i = 0; i < count; ++i) waveform.NewPoint(i, samples[i]);
+            TRestFFT fft;
+            fft.ForwardSignalFFT(&waveform, 0, 0);
+            fft.ApplyLowPassFilter(std::max(1, int(std::ceil(fLowPassHz * count * fSamplingUs * 1.e-6))));
+            fft.BackwardFFT();
+            fft.GetSignal(&waveform);
+            for (int i = 0; i < count; ++i) filtered[i] = waveform.GetData(i);
         }
-        else if (fSignalToHitMethod == "fitting")
-        {
-            std::vector<double> Sgl(nBins);
-            for (int i = 0; i < nBins; i++)
-            {
-                Sgl[i] = (newSignal->GetData(i) - Pedestal); // mV
+        const auto peaks = FindPeaks(filtered);
+        if (peaks.size() < 2 || peaks.size() > 4) {
+            if (fUnpairedPolicy == "onlyIntegral") integrate();
+            continue;
+        }
+        if (fSignalToHitMethod == "peakPair") {
+            const int pairs = peaks.size() == 2 ? 1 : 2;
+            for (int p = 0; p < pairs; ++p) {
+                const int start = p == 0 ? 0 : peaks.size() - 2;
+                addHit(DriftDistanceCm(peaks[start + 1] - peaks[start]) * cmTomm, integral / pairs);
             }
-            TH1D *hist1 = new TH1D("hist1", "hist1", Sgl.size(), 0, Sgl.size());
-            for (int i = 0; i < Sgl.size(); i++)
-            {
-                hist1->SetBinContent(i + 1, Sgl[i]);
-            }
-
-            std::vector<double> originsgl(nBins);
-            for (int i = 0; i < nBins; i++)
-            {
-                originsgl[i] = (sgnl->GetData(i) - Pedestal); // mV
-            }
-            TH1D *hist2 = new TH1D("hist2", " ", originsgl.size(), 0, originsgl.size());
-            for (int i = 0; i < originsgl.size(); i++)
-            {
-                hist2->SetBinContent(i + 1, originsgl[i]);
-            }
-
-            // ================== 寻峰参数设置 ==================
-            const int fFittingWindow = 5;              // 峰搜索窗口
-            const double thresholdPercentage = 0.2;    // 相对阈值 (相对最大峰)
-            const int minPeakSeparation = 10;          // 最小峰间隔 (bin)
-            const double mergeThresholdFraction = 0.1; // 相对强度差阈值 (合并用)
-
-            // ================== 寻找峰 ==================
-            std::vector<int> peakIndices;
-            std::vector<double> peakValues;
-
-            for (int k = 0; k < nBins; k++)
-            {
-                bool isPeak = true;
-                for (int offset = 1; offset <= fFittingWindow; ++offset)
-                {
-                    if (k - offset < 0 || k + offset >= nBins)
-                        continue;                                             // 边界保护
-                    if (Sgl[k] < Sgl[k - offset] || Sgl[k] < Sgl[k + offset]) // 改成 < 避免漏检测
-                    {
-                        isPeak = false;
-                        break;
-                    }
-                }
-                if (isPeak)
-                {
-                    peakIndices.push_back(k);
-                    peakValues.push_back(Sgl[k]);
-                }
-            }
-
-            // ================== 阈值筛选 ==================
-            
-                double maxPeakValue = *std::max_element(peakValues.begin(), peakValues.end());
-                for (int i = (int)peakValues.size() - 1; i >= 0; i--)
-                {
-                    if (peakValues[i] < thresholdPercentage * maxPeakValue)
-                    {
-                        peakValues.erase(peakValues.begin() + i);
-                        peakIndices.erase(peakIndices.begin() + i);
-                    }
-                }
-            
-
-            // ================== 合并过近的峰 ==================
-            int i = 0;
-            while (i < (int)peakIndices.size() - 1)
-            {
-                int dist = peakIndices[i + 1] - peakIndices[i];
-                double diff = std::abs(peakValues[i] - peakValues[i + 1]);
-                double mergeThreshold = mergeThresholdFraction * (*std::max_element(peakValues.begin(), peakValues.end()));
-
-                if (dist < minPeakSeparation && diff < mergeThreshold)
-                {
-                    if (peakValues[i] >= peakValues[i + 1])
-                    {
-                        peakValues.erase(peakValues.begin() + i + 1);
-                        peakIndices.erase(peakIndices.begin() + i + 1);
-                    }
-                    else
-                    {
-                        peakValues.erase(peakValues.begin() + i);
-                        peakIndices.erase(peakIndices.begin() + i);
-                    }
-                }
-                else
-                {
-                    ++i;
-                }
-            }
-
-            // ================== 打印结果 ==================
-            // cout << "Detected peak number = " << peakIndices.size() << endl;
-            // for (size_t j = 0; j < peakIndices.size(); ++j)
-            // {
-            //     cout << "Peak " << j + 1
-            //          << " : position = " << peakIndices[j]
-            //          << ", value = " << peakValues[j] << endl;
-            // }
-
-            // ================== 构建时间轴 ==================
-            // std::vector<double> t1(nBins);
-            // for (int i = 0; i < nBins; ++i)
-            //     t1[i] = i * 4e-3; // 4ms间隔
-
-            // ================== 绘图 ==================
-            // TCanvas *c3 = new TCanvas(Form("c3_%d", n), Form("c3_%d", n), 800, 600);
-            // TGraph *graph3 = new TGraph(nBins, &t1[0], &Sgl[0]);
-            // graph3->SetTitle("Processed Signal with Peaks");
-            // graph3->GetXaxis()->SetTitle("Time (s)");
-            // graph3->GetYaxis()->SetTitle("Voltage (V)");
-            // graph3->SetLineColor(kBlue);
-            // graph3->Draw("AL");
-
-            // // 标注所有峰值
-            // for (size_t i = 0; i < peakIndices.size(); ++i)
-            // {
-            //     TMarker *marker = new TMarker(t1[peakIndices[i]], Sgl[peakIndices[i]], 20);
-            //     marker->SetMarkerColor(kRed);
-            //     marker->SetMarkerStyle(20);
-            //     marker->Draw("SAME");
-            // }
-
-            // // 保存图片
-            // c3->Draw();
-            // c3->SaveAs(Form("/home/rest/rest_workspace/TEST/signalshaping/Signalwithpeak_%d.png", n));
-
-            if (peakIndices.size() == 2)
-            {
-
-                initialt1 = peakIndices[0]; // in 4ms
-                initialt2 = peakIndices[1]; // in 4ms
-                initialA1 = peakValues[0];  // in mV
-                initialA2 = peakValues[1];  // in mV
-
-                TF1 *fitFunc = new TF1("fitFunc", TRestSignalToHitsProcess::fitFunction, 0, 5000, 4);
-                TF1 *responseFunction = new TF1("responseFunction", "(1.0 - 1.0 / (TMath::Exp(x / 1e-05) + 1.0)) * TMath::Exp(-x / 300)", 0, 5000);
-
-                TF1Convolution *convolution = new TF1Convolution(fitFunc, responseFunction, 0, 5000, true);
-                TF1 *convolutedFunction = new TF1("convolutedFunction", *convolution, 0, 5000, convolution->GetNpar());
-                convolutedFunction->SetNpx(100000);
-
-                convolutedFunction->SetParameter(0, initialA1);
-
-                convolutedFunction->SetParameter(1, (initialA2 - initialA1));
-
-                convolutedFunction->SetParameter(2, initialt1);
-                convolutedFunction->SetParameter(3, initialt2);
-                convolutedFunction->SetParName(0, "A1(mV)");
-                convolutedFunction->SetParName(1, "A2-A1(mV)");
-                convolutedFunction->SetParName(2, "T1");
-                convolutedFunction->SetParName(3, "T2");
-                // TFitResultPtr r = hist2->Fit("convolutedFunction", "QS0W");
-                // draw
-                // TCanvas *c3 = new TCanvas("c3", "Fit Result", 800, 600);
-                // hist2->Draw();
-                // gStyle->SetOptFit(1);
-                // convolutedFunction->SetLineColor(kRed);
-                // convolutedFunction->Draw("same");
-                // c3->SaveAs(Form("/home/rest/rest_workspace/TEST/signalshaping/Signalwithfit_%d.png", n));
-                // delete c3;
-
-                Double_t chargeVal = (convolutedFunction->GetParameter(0) + convolutedFunction->GetParameter(1));       // in mV
-                Double_t driftTimeDiffVal = convolutedFunction->GetParameter(3) - convolutedFunction->GetParameter(2);  // in 4ms
-                Double_t distanceToPlane = driftTimeDiffVal * 21.8923 * 23.6305 / (23.6305 - 21.8923) * 0.004 * cmTomm; // in mm
-                Double_t z = zPosition + fieldZDirection * distanceToPlane;
-                Double_t energy = chargeVal / 221 / 1.602176634 * 1e04 * 24.8 / 1000; // mV->keV
-
-                fHitsEvent->AddHit(x, y, z, energy, 0, 0, (Short_t)readoutModule, (Short_t)readoutChannel);
-                delete hist1;
-                delete hist2;
-                delete convolutedFunction;
-            }
-            else if (peakIndices.size() == 3)
-            {
-                initialt1 = peakIndices[0]; // in 4ms
-                initialt2 = peakIndices[1]; // in 4ms
-                initialt3 = peakIndices[1]; // in 4ms
-                initialt4 = peakIndices[2]; // in 4ms
-                initialA1 = peakValues[0];  // in mV
-                initialA2 = peakValues[1];  // in mV
-                initialA3 = peakValues[1];  // in mV
-                initialA4 = peakValues[2];  // in mV
-
-                TF1 *fitFunc = new TF1("fitFunc", TRestSignalToHitsProcess::fitFunction4Peaks, 0, 5000, 8);
-                TF1 *responseFunction = new TF1("responseFunction", "(1.0 - 1.0 / (TMath::Exp(x / 1e-05) + 1.0)) * TMath::Exp(-x / 300)", 0, 5000);
-
-                TF1Convolution *convolution = new TF1Convolution(fitFunc, responseFunction, 0, 5000, true);
-                TF1 *convolutedFunction = new TF1("convolutedFunction", *convolution, 0, 5000, convolution->GetNpar());
-                convolutedFunction->SetNpx(100000);
-
-                convolutedFunction->SetParameter(0, initialA1);
-                convolutedFunction->SetParameter(1, (initialA2 - initialA1));
-                convolutedFunction->SetParameter(2, initialt1);
-                convolutedFunction->SetParameter(3, initialt2);
-                convolutedFunction->SetParameter(4, initialA3);
-                convolutedFunction->SetParameter(5, (initialA4 - initialA3));
-                convolutedFunction->SetParameter(6, initialt3);
-                convolutedFunction->SetParameter(7, initialt4);
-                convolutedFunction->SetParName(0, "A1(mV)");
-                convolutedFunction->SetParName(1, "A2-A1(mV)");
-                convolutedFunction->SetParName(2, "T1");
-                convolutedFunction->SetParName(3, "T2");
-                convolutedFunction->SetParName(4, "A3(mV)");
-                convolutedFunction->SetParName(5, "A4-A3(mV)");
-                convolutedFunction->SetParName(6, "T3");
-                convolutedFunction->SetParName(7, "T4");
-                // TFitResultPtr r = hist2->Fit("convolutedFunction", "QS0W");
-
-                // draw
-                //  TCanvas *c3 = new TCanvas("c3", "Fit Result", 800, 600);
-                //  hist2->Draw();
-                //  gStyle->SetOptFit(1);
-                //  convolutedFunction->SetLineColor(kRed);
-                //  convolutedFunction->Draw("same");
-                //  c3->SaveAs(Form("/home/rest/rest_workspace/TEST/signalshaping/Signalwithfit_%d.png", n));
-                //  delete c3;
-
-                Double_t chargeVal = (convolutedFunction->GetParameter(0) + convolutedFunction->GetParameter(1));       // in mV
-                Double_t driftTimeDiffVal = convolutedFunction->GetParameter(3) - convolutedFunction->GetParameter(2);  // in 4ms
-                Double_t distanceToPlane = driftTimeDiffVal * 21.8923 * 23.6305 / (23.6305 - 21.8923) * 0.004 * cmTomm; // in mm
-                Double_t z_1 = zPosition + fieldZDirection * distanceToPlane;
-                Double_t energy_1 = chargeVal / 221 / 1.602176634 * 1e04 * 24.8 / 1000; // V->keV
-
-                fHitsEvent->AddHit(x, y, z_1, energy_1, 0, 0, (Short_t)readoutModule, (Short_t)readoutChannel);
-
-                chargeVal = (convolutedFunction->GetParameter(4) + convolutedFunction->GetParameter(5));       // in mV
-                driftTimeDiffVal = convolutedFunction->GetParameter(7) - convolutedFunction->GetParameter(6);  // in 4ms
-                distanceToPlane = driftTimeDiffVal * 21.8923 * 23.6305 / (23.6305 - 21.8923) * 0.004 * cmTomm; // in mm
-                Double_t z_2 = zPosition + fieldZDirection * distanceToPlane;
-                Double_t energy_2 = chargeVal / 221 / 1.602176634 * 1e04 * 24.8 / 1000; // V->keV
-
-                fHitsEvent->AddHit(x, y, z_2, energy_2, 0, 0, (Short_t)readoutModule, (Short_t)readoutChannel);
-
-                delete hist1;
-                delete hist2;
-                delete convolutedFunction;
-            }
-            else if (peakIndices.size() == 4)
-            {
-                initialt1 = peakIndices[0]; // in 4ms
-                initialt2 = peakIndices[1]; // in 4ms
-                initialt3 = peakIndices[2]; // in 4ms
-                initialt4 = peakIndices[3]; // in 4ms
-                initialA1 = peakValues[0];  // in mV
-                initialA2 = peakValues[1];  // in mV
-                initialA3 = peakValues[2];  // in mV
-                initialA4 = peakValues[3];  // in mV
-
-                // std::cout << "Initial peak positions (in 4ms): "
-                //           << "t1 = " << initialt1 << ", "
-                //           << "t2 = " << initialt2 << ", "
-                //           << "t3 = " << initialt3 << ", "
-                //           << "t4 = " << initialt4 << std::endl;
-
-                // std::cout << "Initial peak amplitudes (in mV): "
-                //           << "A1 = " << initialA1 << ", "
-                //           << "A2 = " << initialA2 << ", "
-                //           << "A3 = " << initialA3 << ", "
-                //           << "A4 = " << initialA4 << std::endl;
-
-                TF1 *fitFunc = new TF1("fitFunc", TRestSignalToHitsProcess::fitFunction4Peaks, 0, 5000, 8);
-                TF1 *responseFunction = new TF1("responseFunction", "(1.0 - 1.0 / (TMath::Exp(x / 1e-05) + 1.0)) * TMath::Exp(-x / 300)", 0, 5000);
-
-                TF1Convolution *convolution = new TF1Convolution(fitFunc, responseFunction, 0, 5000, true);
-                TF1 *convolutedFunction = new TF1("convolutedFunction", *convolution, 0, 5000, convolution->GetNpar());
-                convolutedFunction->SetNpx(100000);
-
-                convolutedFunction->SetParameter(0, initialA1);
-                convolutedFunction->SetParameter(1, (initialA2 - initialA1));
-                convolutedFunction->SetParameter(2, initialt1);
-                convolutedFunction->SetParameter(3, initialt2);
-                convolutedFunction->SetParameter(4, initialA3);
-                convolutedFunction->SetParameter(5, (initialA4 - initialA3));
-                convolutedFunction->SetParameter(6, initialt3);
-                convolutedFunction->SetParameter(7, initialt4);
-                convolutedFunction->SetParName(0, "A1(mV)");
-                convolutedFunction->SetParName(1, "A2-A1(mV)");
-                convolutedFunction->SetParName(2, "T1");
-                convolutedFunction->SetParName(3, "T2");
-                convolutedFunction->SetParName(4, "A3(mV)");
-                convolutedFunction->SetParName(5, "A4-A3(mV)");
-                convolutedFunction->SetParName(6, "T3");
-                convolutedFunction->SetParName(7, "T4");
-                // TFitResultPtr r = hist2->Fit("convolutedFunction", "QS0W");
-
-                // draw
-                // TCanvas *c3 = new TCanvas("c3", "Fit Result", 800, 600);
-                // hist2->Draw();
-                // gStyle->SetOptFit(1);
-                // convolutedFunction->SetLineColor(kRed);
-                // convolutedFunction->Draw("same");
-                // c3->SaveAs(Form("/home/rest/rest_workspace/TEST/signalshaping/Signalwithfit_%d.png", n));
-                // delete c3;
-
-                Double_t chargeVal = (convolutedFunction->GetParameter(0) + convolutedFunction->GetParameter(1));       // in mV
-                Double_t driftTimeDiffVal = convolutedFunction->GetParameter(3) - convolutedFunction->GetParameter(2);  // in 4ms
-                Double_t distanceToPlane = driftTimeDiffVal * 21.8923 * 23.6305 / (23.6305 - 21.8923) * 0.004 * cmTomm; // in mm
-                Double_t z_1 = zPosition + fieldZDirection * distanceToPlane;
-                Double_t energy_1 = chargeVal / 221 / 1.602176634 * 1e04 * 24.8 / 1000; // V->keV
-
-                fHitsEvent->AddHit(x, y, z_1, energy_1, 0, 0, (Short_t)readoutModule, (Short_t)readoutChannel);
-                cout<<"z_1 = "<<z_1<<endl;
-                cout<<"energy_1 = "<<energy_1<<endl;
-
-                chargeVal = (convolutedFunction->GetParameter(4) + convolutedFunction->GetParameter(5));       // in mV
-                driftTimeDiffVal = convolutedFunction->GetParameter(7) - convolutedFunction->GetParameter(6);  // in 4ms
-                distanceToPlane = driftTimeDiffVal * 21.8923 * 23.6305 / (23.6305 - 21.8923) * 0.004 * cmTomm; // in mm
-                Double_t z_2 = zPosition + fieldZDirection * distanceToPlane;
-                Double_t energy_2 = chargeVal / 221 / 1.602176634 * 1e04 * 24.8 / 1000; // V->keV
-
-                fHitsEvent->AddHit(x, y, z_2, energy_2, 0, 0, (Short_t)readoutModule, (Short_t)readoutChannel);
-                cout<<"z_2 = "<<z_2<<endl;
-                cout<<"energy_2 = "<<energy_2<<endl;
-
-                delete hist1;
-                delete hist2;
-                delete convolutedFunction;
-            }
-            else
-            {
-                initialA1 = maxPeakValue / 3;
-                initialA2 = maxPeakValue;
-
-                initialt2 = maxIndex;
-
-                TF1 *fitFunc = new TF1("fitFunc", TRestSignalToHitsProcess::fitFunction, 0, 5000, 4);
-                TF1 *responseFunction = new TF1("responseFunction", "(1.0 - 1.0 / (TMath::Exp(x / 1e-05) + 1.0)) * TMath::Exp(-x / 300)", 0, 5000);
-
-                TF1Convolution *convolution = new TF1Convolution(fitFunc, responseFunction, 0, 5000, true);
-                TF1 *convolutedFunction = new TF1("convolutedFunction", *convolution, 0, 5000, convolution->GetNpar());
-                convolutedFunction->SetNpx(100000);
-
-                convolutedFunction->SetParameter(0, initialA1);
-
-                convolutedFunction->SetParameter(1, (initialA2 - initialA1));
-
-                convolutedFunction->SetParameter(2, initialt1);
-                convolutedFunction->SetParameter(3, initialt2);
-                convolutedFunction->SetParName(0, "A1(mV)");
-                convolutedFunction->SetParName(1, "A2-A1(mV)");
-                convolutedFunction->SetParName(2, "T1");
-                convolutedFunction->SetParName(3, "T2");
-                // TFitResultPtr r = hist2->Fit("convolutedFunction", "QS0W");
-
-                Double_t chargeVal = (convolutedFunction->GetParameter(0) + convolutedFunction->GetParameter(1));       // in mV
-                Double_t driftTimeDiffVal = convolutedFunction->GetParameter(3) - convolutedFunction->GetParameter(2);  // in 4ms
-                Double_t distanceToPlane = driftTimeDiffVal * 21.8923 * 23.6305 / (23.6305 - 21.8923) * 0.004 * cmTomm; // in mm
-                Double_t z = zPosition + fieldZDirection * distanceToPlane;
-                Double_t energy = chargeVal / 221 / 1.602176634 * 1e04 * 24.8 / 1000; // mV->keV
-
-                fHitsEvent->AddHit(x, y, z, energy, 0, 0, (Short_t)readoutModule, (Short_t)readoutChannel);
-                delete hist1;
-                delete hist2;
-                delete convolutedFunction;
-            }
+            continue;
+        }
+        std::vector<double> parameters;
+        if (!FitPeaks(samples, peaks, parameters)) {
+            if (fUnpairedPolicy == "onlyIntegral") integrate();
+            continue;
+        }
+        for (size_t i = 0; i < parameters.size(); i += 4) {
+            const double distance = DriftDistanceCm(parameters[i + 3] - parameters[i + 2]) * cmTomm;
+            const double energy = (parameters[i] + parameters[i + 1]) * fChargeScale * fWvalue / 1000.;
+            addHit(distance, energy);
         }
     }
-    // cout << "countofchannel = " << countofchannel << endl;
-    // cout << "totalEnergy = " << totalEnergy << endl;
-    // std::ofstream zOutFile("totalE_value_withoutcut_20241204.txt", std::ios::app);
-    // zOutFile << totalEnergy << std::endl;
-    // zOutFile.close();
-    if (this->GetVerboseLevel() >= REST_Debug)
-    {
-        cout << "TRestSignalToHitsProcess. Hits added : " << fHitsEvent->GetNumberOfHits() << endl;
-        cout << "TRestSignalToHitsProcess. Hits total energy : " << fHitsEvent->GetEnergy() << endl;
-    }
-
-    if (this->GetVerboseLevel() >= REST_Debug)
-    {
-        fHitsEvent->PrintEvent(300);
-        GetChar();
-    }
-
-    if (fHitsEvent->GetNumberOfHits() <= 0)
-    {
-        if (this->GetVerboseLevel() == REST_Debug)
-            cout << "TRestSignalToHitsProcess: Number of hits: " << fHitsEvent->GetNumberOfHits() << " !" << endl;
-        return NULL;
-    }
-
-    if (fHitsEvent->GetTotalEnergy() < fEnergyRange.X() || fHitsEvent->GetTotalEnergy() > fEnergyRange.Y())
-    {
-        if (this->GetVerboseLevel() == REST_Debug)
-            cout << "TRestSignalToHitsProcess: Energy over range: " << fHitsEvent->GetTotalEnergy() << "keV !"
-                 << endl;
-        return NULL;
-    }
-
-    return fHitsEvent;
+    if (!fHitsEvent->GetNumberOfHits()) return nullptr;
+    const double energy = fHitsEvent->GetTotalEnergy();
+    return energy >= fEnergyRange.X() && energy <= fEnergyRange.Y() ? fHitsEvent : nullptr;
 }
 
-//______________________________________________________________________________
 void TRestSignalToHitsProcess::EndOfEventProcess() {}
 
 //______________________________________________________________________________
@@ -726,8 +388,78 @@ void TRestSignalToHitsProcess::InitFromConfigFile()
 {
     fElectricField = GetDblParameterWithUnits("electricField");
     fGasPressure = StringToDouble(GetParameter("gasPressure", "-1"));
-    fFittingWindow = StringToDouble(GetParameter("fittingWindow", "5"));
+    fBaselineSamples = StringToInteger(GetParameter("baselineSamples", "100"));
+    fMaxSamples = StringToInteger(GetParameter("maxSamples", "0"));
+    fPeakProminence = StringToDouble(GetParameter("peakProminence", "0.05"));
+    fPeakThreshold = StringToDouble(GetParameter("peakThreshold", "0.2"));
+    fMergeThreshold = StringToDouble(GetParameter("mergeThresholdFraction", "0.1"));
+    fNoiseSigmaThreshold = StringToDouble(GetParameter("noiseSigmaThreshold", "5"));
+    if (!(fNoiseSigmaThreshold >= 0) || (fNoiseSigmaThreshold > 0 && fBaselineSamples < 2))
+        throw std::invalid_argument("noiseSigmaThreshold requires at least two baseline samples");
+    fMinPeakHeight = StringToDouble(GetParameter("minPeakHeight", "0"));
+    fLowPassHz = StringToDouble(GetParameter("lowPassHz", "50"));
+    fFilterType = GetParameter("filterType", "fft");
+    if (fFilterType != "fft" && fFilterType != "gaussian")
+        throw std::invalid_argument("filterType must be fft or gaussian");
+
+    const auto scale = GetParameter("chargeScale", "");
+    fChargeScale = scale.empty() ? 1.e4 / (221 * 1.602176634) : StringToDouble(scale);
+    fFitResponse = GetParameter("fitResponse", "response");
+    fUnpairedPolicy = GetParameter("unpairedPolicy", "skip");
     fDriftVelocity = StringToDouble(GetParameter("driftVelocity", "0")) * cmTomm;
-    fSignalToHitMethod = GetParameter("method", "all");
-    fEnergyRange = StringTo2DVector(GetParameter("EnergyRange", "(2395,2520)")); // keV
+    fSignalToHitMethod = GetParameter("method", "fitting");
+    if (fSignalToHitMethod == "all") fSignalToHitMethod = "fitting";
+    fSamplingUs = GetDblParameterWithUnits("sampling", 4000.);
+    if (!(fSamplingUs > 0)) throw std::invalid_argument("sampling must be positive");
+    // Legacy unitless values are bin counts. Explicit time units follow the ADC period.
+    const auto asBins = [this](const char* name, int fallback) {
+        const auto value = GetParameter(name, "");
+        if (value.empty()) return fallback;
+        const auto units = GetUnits(name);
+        if (!units.empty() && !REST_Units::isTime(units.c_str()))
+            throw std::invalid_argument(std::string(name) + " requires time units");
+        const double bins = units.empty() ? StringToDouble(value) : GetDblParameterWithUnits(name) / fSamplingUs;
+        if (!(bins >= 0 && bins <= std::numeric_limits<int>::max()))
+            throw std::invalid_argument(std::string("Invalid interval: ") + name);
+        return static_cast<int>(std::round(bins));
+    };
+    fFittingWindow = asBins("fittingWindow", 5);
+    fMinPeakSeparation = asBins("minPeakSeparation", 10);
+    fFitPadding = asBins("fitPadding", 100);
+    fPeakSearch = GetParameter("peakSearch", "height");
+    fRiseHalfWindow = asBins("riseHalfWindow", 8);
+    if (fPeakSearch != "height" && fPeakSearch != "rise")
+        throw std::invalid_argument("peakSearch must be height or rise");
+    if (fPeakSearch == "rise" && (fRiseHalfWindow < 1 || fFitResponse != "response"))
+        throw std::invalid_argument("rise search requires an exponential response and a positive half window");
+    fVelocity6 = StringToDouble(GetParameter("seF6DriftVelocity", "21.8923"));
+    fVelocity5 = StringToDouble(GetParameter("seF5DriftVelocity", "23.6305"));
+    fDiffusion6 = StringToDouble(GetParameter("seF6Diffusion", "0.00118"));
+    fDiffusion5 = StringToDouble(GetParameter("seF5Diffusion", "0.00127"));
+    fWvalue = GetParameter("Wvalue", "").empty() || GetUnits("Wvalue").empty() ? StringToDouble(GetParameter("Wvalue", "24.8"))
+                                         : GetDblParameterWithUnits("Wvalue") * REST_Units::eV;
+    fDecayUs = GetDblParameterWithUnits("responseDecayTime", 300 * fSamplingUs);
+    fCorrectTail = StringToBool(GetParameter("correctTail", "false"));
+    const auto calibration = GetParameter("integralCalibration", "428.4553928611088");
+    if (calibration == "auto") {
+        const double gain = StringToDouble(GetParameter("responseGain", "1"));
+        fIntegralCalibration = gain * fDecayUs / fSamplingUs;
+    } else if (!calibration.empty()) {
+        fIntegralCalibration = StringToDouble(calibration);
+    }
+    if (fSignalToHitMethod != "fitting" && fSignalToHitMethod != "peakPair" && fSignalToHitMethod != "onlyIntegral")
+        throw std::invalid_argument("Unknown reconstruction method");
+    if (fFitResponse != "response" && fFitResponse != "none")
+        throw std::invalid_argument("fitResponse must be response or none");
+    if (fUnpairedPolicy != "skip" && fUnpairedPolicy != "onlyIntegral")
+        throw std::invalid_argument("unpairedPolicy must be skip or onlyIntegral");
+    if (!(fSamplingUs > 0 && fWvalue > 0 && fFittingWindow >= 1 && fBaselineSamples >= 0 &&
+          fMaxSamples >= 0 && fFitPadding >= 0 && fMinPeakSeparation >= 1 && fMinPeakHeight >= 0 &&
+          fLowPassHz >= 0 && fPeakProminence >= 0 && fPeakProminence <= 1 && fPeakThreshold >= 0 && fPeakThreshold <= 1 && fMergeThreshold >= 0 &&
+          fMergeThreshold <= 1 && fIntegralCalibration > 0 && fChargeScale > 0 && fDecayUs > 0) ||
+        (fSignalToHitMethod != "onlyIntegral" && !(fVelocity5 > fVelocity6 && fVelocity6 > 0 &&
+                                                  fDiffusion6 > 0 && fDiffusion5 > 0)))
+        throw std::invalid_argument("Invalid signal reconstruction parameters");
+    fEnergyRange = StringTo2DVector(GetParameter("EnergyRange", "(2395,2520)"));
+    if (fEnergyRange.X() > fEnergyRange.Y()) throw std::invalid_argument("Invalid EnergyRange");
 }

@@ -1,3 +1,5 @@
+#include <algorithm>
+#include <limits>
 /*************************************************************************
  * This file is part of the REST software framework.                     *
  *                                                                       *
@@ -70,6 +72,7 @@ void TRestReadoutModule::Initialize() {
     fModuleOriginX = 0;
     fModuleOriginY = 0;
 
+    fHexagonal = false;
     fModuleSizeX = 0;
     fModuleSizeY = 0;
 
@@ -118,101 +121,29 @@ void TRestReadoutModule::DoReadoutMapping(Int_t nodes) {
         nodes = TMath::Sqrt(totalNumberOfPixels);
     }
 
-    cout << "Performing readout mapping optimization (This might require long "
-            "computation time)"
-         << endl;
-    cout << "--------------------------------------------------------------------"
-            "--------------"
-         << endl;
-    cout << "Total number of pixels : " << totalNumberOfPixels << endl;
-    cout << "Nodes : " << nodes << endl;
-
-    fMapping.Initialize(nodes, nodes, GetModuleSizeX(), GetModuleSizeY());
-
-    for (int ch = 0; ch < this->GetNumberOfChannels(); ch++) {
-        for (int px = 0; px < this->GetChannel(ch)->GetNumberOfPixels(); px++) {
-            Double_t xPix = this->GetChannel(ch)->GetPixel(px)->GetCenter().X();
-            Double_t yPix = this->GetChannel(ch)->GetPixel(px)->GetCenter().Y();
-
-            Int_t nodeX = fMapping.GetNodeX(xPix);
-            Int_t nodeY = fMapping.GetNodeY(yPix);
-
-            // This means that two pixels in the readout are associated to the same
-            // node.
-            // If the granularity of the readout is not high enough this may happen
-            // often. This should be just a warning I guess.
-            cout << "Pixel coordinates : ( " << xPix << " , " << yPix << " ) " << endl;
-            cout << "nodeXY : ( "<<nodeX << " , " << nodeY << " ) " << endl;
-
-            if (showWarnings && fMapping.isNodeSet(nodeX, nodeY)) {
-                cout << endl;
-                cout << "TRestReadoutModule. WARNING. Node is already SET!!" << endl;
-                cout << "Trying to associate channel : " << ch << " Pixel : " << px << endl;
-                cout << "Pixel coordinates : ( " << xPix << " , " << yPix << " ) " << endl;
-
-                Int_t tempCh = fMapping.GetChannelByNode(nodeX, nodeY);
-                Int_t tempPix = fMapping.GetPixelByNode(nodeX, nodeY);
-                cout << "Already associated channel : " << tempCh << " pixel : " << tempPix << endl;
-                Double_t xP = this->GetChannel(tempCh)->GetPixel(tempPix)->GetCenter().X();
-                Double_t yP = this->GetChannel(tempCh)->GetPixel(tempPix)->GetCenter().Y();
-                cout << "Pixel coordinates : ( " << xP << " , " << yP << " ) " << endl;
-                cout << endl;
-
-                cout << "Increasing the number of mapping of nodes may solve this issue." << endl;
-                cout << endl;
+    if (nodes <= 0 || fModuleSizeX <= 0 || fModuleSizeY <= 0) return;
+    fMapping.Initialize(nodes, nodes, fModuleSizeX, fModuleSizeY);
+    fCandidates.clear();
+    fCandidates.resize(size_t(nodes) * nodes);
+    // A cell is a lookup hint. Include rotated pixels even when their centers share a cell.
+    for (int ch = 0; ch < GetNumberOfChannels(); ++ch) {
+        for (int px = 0; px < GetChannel(ch)->GetNumberOfPixels(); ++px) {
+            auto* pixel = GetChannel(ch)->GetPixel(px);
+            TVector2 low = pixel->GetVertex(0), high = low;
+            for (int v = 1; v < pixel->GetNumberOfVertices(); ++v) {
+                const TVector2 p = pixel->GetVertex(v);
+                low.Set(std::min(low.X(), p.X()), std::min(low.Y(), p.Y()));
+                high.Set(std::max(high.X(), p.X()), std::max(high.Y(), p.Y()));
             }
-            fMapping.SetNode(nodeX, nodeY, ch, px);
+            for (int i = fMapping.GetNodeX(low.X()); i <= fMapping.GetNodeX(high.X()); ++i)
+                for (int j = fMapping.GetNodeY(low.Y()); j <= fMapping.GetNodeY(high.Y()); ++j)
+                {
+                    auto& cell = fCandidates[i * nodes + j];
+                    if (cell.empty() || cell.back() != ch) cell.push_back(ch);
+                    if (!fMapping.isNodeSet(i, j)) fMapping.SetNode(i, j, ch, px);
+                }
         }
     }
-
-    for (int i = 0; i < nodes; i++) {
-        printf("Completed : %.2lf %%\r", 100. * (i * (Double_t)nodes) / nodes / nodes);
-        fflush(stdout);
-        for (int j = 0; j < nodes; j++) {
-            Double_t x = fMapping.GetX(i);
-            Double_t y = fMapping.GetY(j);
-            Double_t xAbs = TransformToPhysicalCoordinates(x, y).X();
-            Double_t yAbs = TransformToPhysicalCoordinates(x, y).Y();
-
-            if (!fMapping.isNodeSet(i, j)) {
-                for (int ch = 0; ch < GetNumberOfChannels() && !fMapping.isNodeSet(i, j); ch++) {
-                    for (int px = 0; px < GetChannel(ch)->GetNumberOfPixels() && !fMapping.isNodeSet(i, j);
-                         px++) {
-                        if (isInsidePixel(ch, px, xAbs, yAbs)) {
-                            fMapping.SetNode(i, j, ch, px);
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    if (!fMapping.AllNodesSet())
-        cout << "Not all nodes set" << endl;
-    else
-        cout << "All Nodes set" << endl;
-
-    for (int i = 0; i < nodes; i++)
-        for (int j = 0; j < nodes; j++) {
-            if (!fMapping.isNodeSet(i, j)) {
-                Double_t x = fMapping.GetX(i);
-                Double_t y = fMapping.GetY(j);
-                Double_t xAbs = TransformToPhysicalCoordinates(x, y).X();
-                Double_t yAbs = TransformToPhysicalCoordinates(x, y).Y();
-                cout << "Node NOT SET : " << i << " , " << j << " Mapping x : " << x << " y : " << y << endl;
-
-                for (int ch = 0; ch < GetNumberOfChannels(); ch++) {
-                    for (int px = 0; px < GetChannel(ch)->GetNumberOfPixels(); px++) {
-                        if (isInsidePixel(ch, px, xAbs, yAbs)) {
-                            cout << "X : " << xAbs << " , " << yAbs << " Is inside channel : " << ch
-                                 << " pixel : " << px << endl;
-                        }
-                    }
-                }
-            }
-        }
-
-    cout << "Nodes not set : " << fMapping.GetNumberOfNodesNotSet() << endl;
 }
 
 ///////////////////////////////////////////////
@@ -233,88 +164,16 @@ Bool_t TRestReadoutModule::isDaqIDInside(Int_t daqID) {
 Int_t TRestReadoutModule::FindChannel(Double_t absX, Double_t absY) {
     if (!isInside(absX, absY)) return -1;
 
-    Double_t x = TransformToModuleCoordinates(absX, absY).X();
-    Double_t y = TransformToModuleCoordinates(absX, absY).Y();
-
-    Int_t nodeX = fMapping.GetNodeX(x);
-    Int_t nodeY = fMapping.GetNodeY(y);
-
-    Int_t channel = fMapping.GetChannelByNode(nodeX, nodeY);
-    Int_t pixel = fMapping.GetPixelByNode(nodeX, nodeY);
-
-    Int_t repeat = 1;
-    Int_t count = 0;
-    Int_t forward = 1;
-    Int_t xAxis = 1;
-
-    Int_t totalNodes = fMapping.GetNumberOfNodesX() * fMapping.GetNumberOfNodesY();
-
-    // We test if x,y is inside the channel/pixel obtained from the readout
-    // mapping If not we start to look in the readout mapping neighbours
-    while (!this->isInsidePixel(channel, pixel, absX, absY)) {
-        // cout<<"channel,pixel,absX,absY=("<<channel<<","<<pixel<<","<<absX<<","<<absY<<")"<<endl;
-        count++;
-        if (xAxis == 1 && forward == 1)
-            nodeX++;
-        else if (xAxis == 0 && forward == 1)
-            nodeY++;
-        else if (xAxis == 1 && forward == 0)
-            nodeX--;
-        else if (xAxis == 0 && forward == 0)
-            nodeY--;
-
-        Int_t nNodes = fMapping.GetNumberOfNodesX();
-
-        if (nodeX < 0) nodeX = nNodes - 1;
-        if (nodeY < 0) nodeY = nNodes - 1;
-        if (nodeX >= nNodes) nodeX = 0;
-        if (nodeY >= nNodes) nodeY = 0;
-
-        if (count >= repeat) {
-            if (xAxis == 1 && forward == 1) {
-                xAxis = 0;
-                forward = 0;
-            } else if (xAxis == 0 && forward == 0) {
-                xAxis = 1;
-                forward = 0;
-                repeat++;
-            } else if (xAxis == 1 && forward == 0) {
-                xAxis = 0;
-                forward = 1;
-            } else if (xAxis == 0 && forward == 1) {
-                xAxis = 1;
-                forward = 1;
-                repeat++;
-            }
-
-            count = 0;
-        }
-
-        channel = fMapping.GetChannelByNode(nodeX, nodeY);
-        pixel = fMapping.GetPixelByNode(nodeX, nodeY);
-
-        if (count > totalNodes) {
-            // cout << "REST Error? I did not find any channel for hit position (" << absX << "," << absY << ")"
-            //      << endl;
-
-            for (int ch = 0; ch < GetNumberOfChannels(); ch++)
-                for (int px = 0; px < GetChannel(ch)->GetNumberOfPixels(); px++)
-                    if (isInsidePixel(ch, px, absX, absY)) {
-                        cout << "( " << absX << " , " << absY << ") Should be in channel " << ch
-                             << " pixel : " << px << endl;
-                        cout << "Corresponding node :  nX: " << fMapping.GetNodeX_ForChannelAndPixel(ch, px)
-                             << " nY : " << fMapping.GetNodeY_ForChannelAndPixel(ch, px) << endl;
-                        cout << "Channel : " << ch << " Pixel : " << px << endl;
-                        cout << "Pix X : " << GetChannel(ch)->GetPixel(px)->GetCenter().X()
-                             << " Pix Y : " << GetChannel(ch)->GetPixel(px)->GetCenter().Y() << endl;
-                    }
-            sleep(5);
-            //   getchar();
-            return -1;
-        }
+    const TVector2 local = TransformToModuleCoordinates(absX, absY);
+    // A ROOT file stores the grid, but its transient candidate list must be rebuilt once.
+    if (fCandidates.empty() && GetNumberOfChannels() > 0) DoReadoutMapping(fMapping.GetNumberOfNodesX());
+    if (!fCandidates.empty()) {
+        const int i = fMapping.GetNodeX(local.X()), j = fMapping.GetNodeY(local.Y());
+        const auto& cell = fCandidates[i * fMapping.GetNumberOfNodesY() + j];
+        for (int ch : cell)
+            if (isInsideChannel(ch, absX, absY)) return ch;
     }
-
-    return channel;
+    return -1;
 }
 
 ///////////////////////////////////////////////
@@ -331,12 +190,10 @@ Bool_t TRestReadoutModule::isInside(Double_t x, Double_t y) {
 /// plane are inside this readout module.
 ///
 Bool_t TRestReadoutModule::isInside(TVector2 pos) {
-    TVector2 rotPos = TransformToModuleCoordinates(pos);
-
-    if (rotPos.X() >= 0 && rotPos.X() < fModuleSizeX)
-        if (rotPos.Y() >= 0 && rotPos.Y() < fModuleSizeY) return true;
-
-    return false;
+    const TVector2 local = TransformToModuleCoordinates(pos);
+    if (!fHexagonal)
+        return local.X() >= 0 && local.X() < fModuleSizeX && local.Y() >= 0 && local.Y() < fModuleSizeY;
+    return ContainsLocal(local, 1.e-9);
 }
 
 ///////////////////////////////////////////////
@@ -391,28 +248,20 @@ Bool_t TRestReadoutModule::isInsidePixel(Int_t channel, Int_t pixel, TVector2 po
 ///  closest border of the module.
 ///
 TVector2 TRestReadoutModule::GetDistanceToModule(TVector2 pos) {
-    TVector2 newPos = TransformToModuleCoordinates(pos);
-
-    Double_t dx = 0, dy = 0;
-    if (newPos.X() < 0)
-        dx = -newPos.X();
-    else if (fModuleSizeX - newPos.X() < 0)
-        dx = fModuleSizeX - newPos.X();
-
-    if (newPos.Y() < 0)
-        dy = -newPos.Y();
-    else if (fModuleSizeY - newPos.Y() < 0)
-        dy = fModuleSizeY - newPos.Y();
-
-    TVector2 dist = TVector2(dx, dy);
-    return dist;
-}
-///////////////////////////////////////////////
-/// \brief Returns the pixel origin (left-bottom) position for a given *channel*
-/// and *pixel* indexes.
-///
-TVector2 TRestReadoutModule::GetPixelOrigin(Int_t channel, Int_t pixel) {
-    return GetPixelVertex(channel, pixel, 0);
+    if (isInside(pos)) return TVector2();
+    TVector2 nearest;
+    double best = std::numeric_limits<double>::max();
+    for (int v = 0; v < GetNumberOfVertices(); ++v) {
+        const TVector2 start = GetVertex(v), edge = GetVertex(v + 1) - start;
+        if (edge.Mod2() == 0) continue;
+        const double fraction = std::max(0., std::min(1., ((pos - start) * edge) / edge.Mod2()));
+        const TVector2 delta = start + fraction * edge - pos;
+        if (delta.Mod2() < best) {
+            best = delta.Mod2();
+            nearest = delta;
+        }
+    }
+    return nearest;
 }
 
 ///////////////////////////////////////////////
@@ -458,7 +307,7 @@ Bool_t TRestReadoutModule::GetPixelTriangle(Int_t channel, Int_t pixel) {
     return type;
 }
 
-TVector2 TRestReadoutModule::GetPixelOrigin(TRestReadoutPixel* pix) { return GetPixelVertex(pix, 0); }
+TVector2 TRestReadoutModule::GetPixelOrigin(TRestReadoutPixel* pix) { return GetPixelVertex(pix, pix->IsHexagonal() ? 2 : 0); }
 
 TVector2 TRestReadoutModule::GetPixelVertex(TRestReadoutPixel* pix, Int_t vertex) {
     TVector2 pixPosition = pix->GetVertex(vertex);
@@ -468,10 +317,7 @@ TVector2 TRestReadoutModule::GetPixelVertex(TRestReadoutPixel* pix, Int_t vertex
 }
 
 TVector2 TRestReadoutModule::GetPixelCenter(TRestReadoutPixel* pix) {
-    TVector2 corner1(GetPixelVertex(pix, 0));
-    TVector2 corner2(GetPixelVertex(pix, 3));
-    TVector2 center = (corner1 + corner2) / 2.;
-    return center;
+    return GetPhysicalCoordinates(pix->GetCenter());
 }
 
 Bool_t TRestReadoutModule::GetPixelTriangle(TRestReadoutPixel* pix) { return pix->GetTriangle(); }
@@ -483,55 +329,34 @@ Bool_t TRestReadoutModule::GetPixelTriangle(TRestReadoutPixel* pix) { return pix
 ///
 /// \param n A value between 0-3 definning the vertex position to be returned
 ///
-TVector2 TRestReadoutModule::GetVertex(int n) const {
-    TVector2 vertex(0, 0);
-    TVector2 origin(fModuleOriginX, fModuleOriginY);
-
-    if (n % 4 == 0)
-        return origin;
-    else if (n % 4 == 1) {
-        vertex.Set(fModuleSizeX, 0);
-        vertex = vertex.Rotate(fModuleRotation * TMath::Pi() / 180.);
-
-        vertex = vertex + origin;
-    } else if (n % 4 == 2) {
-        vertex.Set(fModuleSizeX, fModuleSizeY);
-        vertex = vertex.Rotate(fModuleRotation * TMath::Pi() / 180.);
-
-        vertex = vertex + origin;
-    } else if (n % 4 == 3) {
-        vertex.Set(0, fModuleSizeY);
-        vertex = vertex.Rotate(fModuleRotation * TMath::Pi() / 180.);
-
-        vertex = vertex + origin;
-    }
-    return vertex;
+Bool_t TRestReadoutModule::ContainsLocal(TVector2 p, Double_t tolerance) const {
+    const double x = std::abs(p.X() - fModuleSizeX / 2);
+    const double y = std::abs(p.Y() - fModuleSizeY / 2);
+    if (x > fModuleSizeX / 2 + tolerance || y > fModuleSizeY / 2 + tolerance) return false;
+    return !fHexagonal || x + y / sqrt(3.) <= fModuleSizeX / 2 + tolerance;
 }
 
-///////////////////////////////////////////////
-/// \brief Adds a new channel to the module
-///
-void TRestReadoutModule::AddChannel(TRestReadoutChannel& rChannel) {
-    for (int i = 0; i < rChannel.GetNumberOfPixels(); i++) {
-        // TODO we expect here that the user will only do pixel rotations between 0
-        // and 90 degrees, we must force that on pixel definition or fix it here
-        Double_t oX = rChannel.GetPixel(i)->GetVertex(2).X();
-        Double_t oY = rChannel.GetPixel(i)->GetVertex(2).Y();
-        Double_t sX = rChannel.GetPixel(i)->GetVertex(5).X();
-        Double_t sY = rChannel.GetPixel(i)->GetVertex(5).Y();
+TVector2 TRestReadoutModule::GetVertex(int n) const {
+    const double w = fModuleSizeX, h = fModuleSizeY;
+    const TVector2 rect[] = {{0, 0}, {w, 0}, {w, h}, {0, h}};
+    const TVector2 hex[] = {{w/4, 0}, {3*w/4, 0}, {w, h/2}, {3*w/4, h}, {w/4, h}, {0, h/2}};
+    const TVector2 local = (fHexagonal ? hex : rect)[n % GetNumberOfVertices()];
+    return TVector2(fModuleOriginX, fModuleOriginY) + local.Rotate(fModuleRotation * TMath::DegToRad());
+}
 
-        if (oX + fTolerance < 0 || oY + fTolerance < 0 || sX - fTolerance > fModuleSizeX ||
-            sY - fTolerance > fModuleSizeY) {
-            if (showWarnings) {
-                cout << "REST Warning (AddChannel) pixel outside the module boundaries" << endl;
-                cout << "Channel: " << fReadoutChannel.size() << ", Pixel : " << i << endl;
-                cout << "Pixel origin = (" << oX << " , " << oY << ")" << endl;
-                cout << "Pixel size = (" << sX << " , " << sY << ")" << endl;
-                cout << "Module size = (" << fModuleSizeX << " , " << fModuleSizeY << ")" << endl;
+void TRestReadoutModule::AddChannel(TRestReadoutChannel& rChannel) {
+    if (showWarnings) {
+        for (int i = 0; i < rChannel.GetNumberOfPixels(); ++i) {
+            auto* pixel = rChannel.GetPixel(i);
+            for (int v = 0; v < pixel->GetNumberOfVertices(); ++v) {
+                if (ContainsLocal(pixel->GetVertex(v), fTolerance)) continue;
+                cout << "REST Warning (AddChannel) pixel outside module: channel " << fReadoutChannel.size()
+                     << ", pixel " << i << ", vertex " << v << endl;
+                break;
             }
         }
     }
-
+    fCandidates.clear();
     fReadoutChannel.push_back(rChannel);
 }
 

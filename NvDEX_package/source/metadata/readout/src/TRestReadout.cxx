@@ -1,3 +1,4 @@
+#include <stdexcept>
 /*************************************************************************
  * This file is part of the REST software framework.                     *
  *                                                                       *
@@ -447,26 +448,17 @@ void TRestReadout::InitFromConfigFile() {
     fMappingNodes = StringToInteger(GetParameter("mappingNodes", "0"));
 
 #pragma region ParseModuledefinition
-    string moduleString;
-    size_t posSection = 0;
-    while ((moduleString = GetKEYStructure("readoutModule", posSection)) != "NotFound") {
-        if (GetVerboseLevel() >= REST_Debug) {
-            cout << "------module-----------------" << endl;
-            cout << moduleString << endl;
-            cout << "---------------------------" << endl;
-            cout << "position : " << posSection << endl;
-            GetChar();
-        }
-
-        TRestReadoutModule module = *ParseModuleDefinition(moduleString);
+    for (auto* element = fElement->FirstChildElement("readoutModule"); element;
+         element = element->NextSiblingElement("readoutModule")) {
+        TRestReadoutModule module = ParseModuleDefinition(element);
         module.DoReadoutMapping(fMappingNodes);
         fModuleDefinitions.push_back(module);
     }
 #pragma endregion
 
-    vector<TRestReadoutModule> moduleVector;
     Int_t addedChannels = 0;
     while ((planeString = GetKEYStructure("readoutPlane", position)) != "NotFound") {
+        vector<TRestReadoutModule> moduleVector;
         TRestReadoutPlane plane;
 
         string planeDefinition = GetKEYDefinition("readoutPlane", planeString);
@@ -481,16 +473,17 @@ void TRestReadout::InitFromConfigFile() {
 
 #pragma region addReadoutModuleToPlane
 
-        moduleVector.clear();
         string moduleDefinition;
         size_t posPlane = 0;
         while ((moduleDefinition = GetKEYDefinition("addReadoutModule", posPlane, planeString)) != "") {
             TString modName = GetFieldValue("name", moduleDefinition);
             Int_t mid = GetModuleDefinitionId(modName);
+            if (mid < 0) throw std::invalid_argument("Unknown readoutModule: " + string(modName.Data()));
 
             fModuleDefinitions[mid].SetModuleID(StringToInteger(GetFieldValue("id", moduleDefinition)));
             fModuleDefinitions[mid].SetOrigin(StringTo2DVector(GetFieldValue("origin", moduleDefinition)));
-            fModuleDefinitions[mid].SetRotation(StringToDouble(GetFieldValue("rotation", moduleDefinition)));
+            const auto rotation = GetFieldValue("rotation", moduleDefinition);
+            fModuleDefinitions[mid].SetRotation(rotation == "Not defined" ? 0 : StringToDouble(rotation));
 
 #pragma region SetupDecodingFile
 
@@ -541,15 +534,6 @@ void TRestReadout::InitFromConfigFile() {
                 fclose(f);
             }
 
-            if (GetVerboseLevel() >= REST_Debug) {
-                cout << "------module-----------------" << endl;
-                cout << moduleString << endl;
-                cout << "---------------------------" << endl;
-                cout << "position : " << posPlane << endl;
-                getchar();
-            }
-
-            cout << fModuleDefinitions[mid].GetNumberOfChannels() << endl;
             if (fDecoding && (unsigned int)fModuleDefinitions[mid].GetNumberOfChannels() != rChannel.size()) {
                 cout << "REST ERROR : TRestReadout."
                      << " The number of channels defined in the readout is not the same"
@@ -558,7 +542,6 @@ void TRestReadout::InitFromConfigFile() {
             }
 
             cout << mid << endl;
-            cout << fModuleDefinitions[mid].GetNumberOfChannels() << endl;
             for (int ch = 0; ch < fModuleDefinitions[mid].GetNumberOfChannels(); ch++) {
                 if (!fDecoding) {
                     Int_t id = ch;
@@ -604,26 +587,32 @@ void TRestReadout::InitFromConfigFile() {
     ValidateReadout();
 }
 
-TRestReadoutModule* TRestReadout::ParseModuleDefinition(string moduleString) {
-    TRestReadoutModule* mod = new TRestReadoutModule();
-    TRestReadoutModule& module = *mod;
+TRestReadoutModule TRestReadout::ParseModuleDefinition(TiXmlElement* moduleDefinition) {
+    TRestReadoutModule module;
     if (GetVerboseLevel() >= REST_Warning) module.EnableWarnings();
 
-    string moduleDefinition = GetKEYDefinition("readoutModule", moduleString);
-
     module.SetName(GetFieldValue("name", moduleDefinition));
-    module.SetSize(StringTo2DVector(GetFieldValue("size", moduleDefinition)));
-    module.SetTolerance(StringToDouble(GetFieldValue("tolerance", moduleDefinition)));
+    const string shape = GetFieldValue("shape", moduleDefinition);
+    auto size = StringTo2DVector(GetFieldValue("size", moduleDefinition));
+    if (shape == "hexagon" || shape == "hexagonal") {
+        module.SetHexagonal(true);
+        // X is the vertex-to-vertex width. Derive the height for a regular hexagon.
+        size.Set(size.X(), sqrt(3.) * size.X() / 2);
+    } else if (shape != "Not defined" && shape != "rectangle" && shape != "square") {
+        throw std::invalid_argument("Unknown readoutModule shape: " + shape);
+    }
+    if (!(size.X() > 0 && size.Y() > 0)) throw std::invalid_argument("Invalid readoutModule size");
+    module.SetSize(size);
+    string pixelShape = GetFieldValue("pixelShape", moduleDefinition);
+    if (pixelShape == "Not defined") pixelShape = GetParameter("pixelShape", "hexagon");
+    const auto tolerance = GetFieldValue("tolerance", moduleDefinition);
+    if (tolerance != "Not defined") module.SetTolerance(StringToDouble(tolerance));
 
 #pragma region addChannel
     vector<TRestReadoutChannel> channelVector;
     vector<int> channelIDVector;
-    string channelString;
-    size_t position2 = 0;
-    while ((channelString = GetKEYStructure("readoutChannel", position2, moduleString)) != "") {
-        size_t position3 = 0;
-        string channelDefinition = GetKEYDefinition("readoutChannel", position3, channelString);
-
+    for (auto* channelDefinition = moduleDefinition->FirstChildElement("readoutChannel"); channelDefinition;
+         channelDefinition = channelDefinition->NextSiblingElement("readoutChannel")) {
         TRestReadoutChannel channel;
 
         Int_t id = StringToInteger(GetFieldValue("id", channelDefinition));
@@ -631,82 +620,46 @@ TRestReadoutModule* TRestReadout::ParseModuleDefinition(string moduleString) {
         channel.SetDaqID(-1);
 
 #pragma region addPixel
-        vector<TRestReadoutPixel> pixelVector;
-        vector<int> pixelIDVector;
-        string pixelString;
-
-        while ((pixelString = GetKEYDefinition("addPixel", position3, channelString)) != "") {
+        for (auto* pixelString = channelDefinition->FirstChildElement("addPixel"); pixelString;
+             pixelString = pixelString->NextSiblingElement("addPixel")) {
             TRestReadoutPixel pixel;
 
             pixel.SetOrigin(StringTo2DVector(GetFieldValue("origin", pixelString)));
             pixel.SetSize(StringTo2DVector(GetFieldValue("size", pixelString)));
-            pixel.SetRotation(StringToDouble(GetFieldValue("rotation", pixelString)));
+            const auto rotation = GetFieldValue("rotation", pixelString);
+            if (rotation != "Not defined") pixel.SetRotation(StringToDouble(rotation));
             pixel.SetTriangle(StringToBool(GetFieldValue("triangle", pixelString)));
             pixel.SetStrip(StringToBool(GetFieldValue("strip", pixelString)));
+            string type = GetFieldValue("shape", pixelString);
+            if (type == "Not defined") type = pixelShape;
+            if (type == "triangle") pixel.SetTriangle(true);
+            else if (type == "square" || type == "rectangle") pixel.SetHexagonal(false);
+            else if (type != "hexagon" && type != "hexagonal")
+                throw std::invalid_argument("Unknown addPixel shape: " + type);
+            if (!(pixel.GetSizeX() > 0 && (pixel.IsHexagonal() || pixel.GetSizeY() > 0)))
+                throw std::invalid_argument("Invalid addPixel size");
 
-            if (StringToInteger(GetFieldValue("id", pixelString)) != -1)
-                pixelIDVector.push_back(StringToInteger(GetFieldValue("id", pixelString)));
-            pixelVector.push_back(pixel);
             channel.AddPixel(pixel);
         }
-
-        if (pixelIDVector.size() > 0 && pixelIDVector.size() != pixelVector.size()) {
-            error << "REST error, pixel id definition may be wrong! check your "
-                     "readout module definition!"
-                  << endl;
-            exit(0);
-        }
-
-        // // Creating the vector fReadoutPixel in the channel with pixels added in the
-        // // order of their ID.
-        // for (Int_t i(0); i < (Int_t)pixelVector.size(); i++) {
-        //     for (Int_t j(0); j < (Int_t)pixelVector.size(); j++) {
-        //         if (pixelIDVector[j] == i) {
-        //             channel.AddPixel(pixelVector[j]);
-        //             break;
-        //         }
-        //     }
-        // }
-        // cout << channel.GetNumberOfPixels() << " : " << pixelVector.size() << endl;
-
-        // if (channel.GetNumberOfPixels() != pixelVector.size()) {
-        //     error << "REST error, pixel id definition may be wrong! check your "
-        //              "readout module definition!"
-        //           << endl;
-        //     exit(0);
-        // }
 #pragma endregion
-
         channelVector.push_back(channel);
     }
 
-    if (channelIDVector.size() > 0 && channelIDVector.size() != channelVector.size()) {
-        error << "REST error, channel id definition may be wrong! check your "
-                 "readout module definition!"
-              << endl;
-        exit(0);
-    }
+    if (!channelIDVector.empty() && channelIDVector.size() != channelVector.size())
+        throw std::invalid_argument("Specify all readoutChannel IDs or omit them all");
 
-    // Creating the vector fReadoutChannel in the module with channels added in
-    // the order of their ID.
-    for (Int_t i(0); i < (Int_t)channelVector.size(); i++) {
-        for (Int_t j(0); j < (Int_t)channelVector.size(); j++) {
-            if (channelIDVector[j] == i) {
-                module.AddChannel(channelVector[j]);
-                break;
-            }
-        }
+    // Channel IDs are optional, but explicit IDs must be a permutation of [0, n).
+    vector<int> order(channelVector.size(), -1);
+    for (size_t i = 0; i < channelVector.size(); ++i) {
+        const int id = channelIDVector.empty() ? int(i) : channelIDVector[i];
+        if (id < 0 || id >= int(order.size()) || order[id] != -1)
+            throw std::invalid_argument("Invalid or duplicate readoutChannel id");
+        order[id] = i;
     }
+    for (const int index : order) module.AddChannel(channelVector[index]);
 
-    // if (module.GetNumberOfChannels() != channelVector.size()) {
-    //     error << "REST error, channel id definition may be wrong! check your "
-    //              "readout module definition!"
-    //           << endl;
-    //     exit(0);
-    // }
 #pragma endregion
-
-    return mod;
+    return module;
 }
 
 ///////////////////////////////////////////////
@@ -743,23 +696,18 @@ void TRestReadout::GetPlaneModuleChannel(Int_t signalID, Int_t& planeID, Int_t& 
 }
 
 Int_t TRestReadout::GetHitsDaqChannel(TVector3 hitpos, Int_t& planeID, Int_t& moduleID, Int_t& channelID) {
-    double x = hitpos.X();
-    double y = hitpos.Y();
-    double z = hitpos.Z();
-
-    for (int p = 0; p < GetNumberOfReadoutPlanes(); p++) {
-        TRestReadoutPlane* plane = &fReadoutPlanes[p];
-        int m = plane->GetModuleIDFromPosition(x, y, z);
-        if (m >= 0) {
-            // TRestReadoutModule* mod = plane->GetModuleByID(m);
-            TRestReadoutModule* mod = plane->GetModuleByID(m);
-            Int_t readoutChannel = mod->FindChannel(x, y);
-            if (readoutChannel >= 0) {
-                planeID = plane->GetID();
-                moduleID = mod->GetModuleID();
-                channelID = readoutChannel;
-                return mod->GetChannel(readoutChannel)->GetDaqID();
-            }
+    for (int p = 0; p < GetNumberOfReadoutPlanes(); ++p) {
+        auto* plane = &fReadoutPlanes[p];
+        if (!plane->isZInsideDriftVolume(hitpos)) continue;
+        const auto local = hitpos - plane->GetPosition();
+        for (int m = 0; m < plane->GetNumberOfModules(); ++m) {
+            auto* mod = plane->GetModule(m);
+            const int channel = mod->FindChannel(local.X(), local.Y());
+            if (channel < 0) continue;
+            planeID = plane->GetID();
+            moduleID = mod->GetModuleID();
+            channelID = channel;
+            return mod->GetChannel(channel)->GetDaqID();
         }
     }
     return -1;

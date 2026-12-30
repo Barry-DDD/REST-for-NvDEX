@@ -32,8 +32,8 @@
 /// pixels of a readout.
 class TRestReadoutMapping : public TObject {
    private:
-    Int_t fNodesX;  ///< The number of nodes in the x-axis.
-    Int_t fNodesY;  ///< The number of nodes in the y-axis.
+    Int_t fNodesX = 0;  ///< The number of nodes in the x-axis.
+    Int_t fNodesY = 0;  ///< The number of nodes in the y-axis.
 
     Double_t fNetSizeX;  ///< The size of the net/grid in the x-axis.
     Double_t fNetSizeY;  ///< The size of the net/grid in the y-axis.

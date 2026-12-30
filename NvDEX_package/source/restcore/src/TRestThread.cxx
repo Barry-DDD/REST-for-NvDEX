@@ -214,12 +214,12 @@ bool TRestThread::TestRun(TRestAnalysisTree* tempTree) {
         }
 
         fOutputEvent = ProcessedEvent;
-        fHostRunner->GetNextevtFunc(fInputEvent, tempTree);
         if (fOutputEvent != NULL) {
             debug << "Output Event ---- " << fOutputEvent->ClassName() << "(" << fOutputEvent << ")" << endl;
             break;
         } else {
             debug << "Null output, trying again" << endl;
+            if (fHostRunner->GetNextevtFunc(fInputEvent, tempTree) != 0) break;
         }
     }
     if (fOutputEvent == NULL) {

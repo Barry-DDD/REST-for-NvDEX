@@ -1,0 +1,70 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no" ?>
+
+<TRestManager verboseLevel="silent">
+  <globals>
+    <parameter name="outputFileName" value="NvDEX_Meta_8192_fixed.root" />
+    <searchPath value="${REST_INPUTDATA}/definitions/"/>
+    <variable name="pixelLength" value="8/sqrt(3.)" overwrite="false" />
+    <variable name="CHANNELS" value="16" overwrite="false" />
+    <variable name="MODULES" value="1" overwrite="false" />
+  </globals>
+
+  <TRestRun name="readoutrun">
+
+    <TRestReadout name="pixelReadout" title="a basic pixelReadout">
+        <constant name="nChannels" value="${CHANNELS}" />
+        <constant name="pixelsize" value="${pixelLength}"/>
+        <constant name="nModules" value="${MODULES}" />
+        <parameter name="mappingNodes" value="0" />
+        <constant name="myDecodingFile" value="decodingfile.dec"/>
+
+        <readoutModule name="module" pixelShape="hexagon" size="(776,384*sqrt(3)+4)" tolerance="1.e-4">
+        <for variable="chx" from="0" to="15" step="1">
+            <for variable="chy" from="0" to="63" step="2">
+              <readoutChannel id="${chx}*64 + ${chy}">
+                <addPixel id="0"  origin="(8+${chx}*sqrt(3.)*pixelsize+1+384-128*3 , 4+${chy}*sqrt(3.)*4+192/sqrt(3.)+192*sqrt(3)-8/sqrt(3.)*16*4.5)" size="(pixelsize,pixelsize)"  rotation="90" />
+              </readoutChannel>
+            </for>
+            <for variable="chy" from="1" to="63" step="2">
+              <readoutChannel id="${chx}*64+ ${chy}">
+                <addPixel id="0"  origin="(8+${chx}*sqrt(3.)*pixelsize+5+384-128*3 , 4+${chy}*sqrt(3.)*4+192/sqrt(3.)+192*sqrt(3)-8/sqrt(3.)*16*4.5)" size="(pixelsize,pixelsize)"  rotation="90" />
+              </readoutChannel>
+            </for>
+          </for>
+          <for variable="chx" from="0" to="63" step="1">
+            <for variable="chy" from="0" to="95" step="2">
+              <readoutChannel id="${chx}*96 + ${chy}+1024">
+                <addPixel id="0"  origin="(8+${chx}*sqrt(3.)*pixelsize+1+128+384-128*3 , 4+${chy}*sqrt(3.)*4+192*sqrt(3)-8/sqrt(3.)*16*4.5)" size="(pixelsize,pixelsize)"  rotation="90" />
+              </readoutChannel>
+            </for>
+            <for variable="chy" from="1" to="95" step="2">
+              <readoutChannel id="${chx}*96+ ${chy}+1024">
+                <addPixel id="0"  origin="(8+${chx}*sqrt(3.)*pixelsize+5+128+384-128*3, 4+${chy}*sqrt(3.)*4+192*sqrt(3)-8/sqrt(3.)*16*4.5)" size="(pixelsize,pixelsize)"  rotation="90" />
+              </readoutChannel>
+            </for>
+          </for>
+          <for variable="chx" from="0" to="15" step="1">
+            <for variable="chy" from="0" to="63" step="2">
+              <readoutChannel id="${chx}*64 + ${chy}+7168">
+                <addPixel id="0"  origin="(8+${chx}*sqrt(3.)*pixelsize+1+5*128+384-128*3 , 4+${chy}*sqrt(3.)*4+192/sqrt(3.)+192*sqrt(3)-8/sqrt(3.)*16*4.5)" size="(pixelsize,pixelsize)"  rotation="90" />
+              </readoutChannel>
+            </for>
+            <for variable="chy" from="1" to="63" step="2">
+              <readoutChannel id="${chx}*64+ ${chy}+7168">
+                <addPixel id="0"  origin="(8+${chx}*sqrt(3.)*pixelsize+5+5*128+384-128*3 , 4+${chy}*sqrt(3.)*4+192/sqrt(3.)+192*sqrt(3)-8/sqrt(3.)*16*4.5)" size="(pixelsize,pixelsize)"  rotation="90" />
+              </readoutChannel>
+            </for>
+          </for>
+        </readoutModule>
+
+        <readoutPlane position="(0,0,845)" units="mm" planeVector="(0,0,-1)" chargeCollection="1" cathodePosition="(0,0,-845)">
+           <addReadoutModule id="0" name="module"   origin="(-392,-192*sqrt(3)-4)" rotation="0" decodingFile="myDecodingFile" />
+        </readoutPlane>
+
+    </TRestReadout>
+
+  </TRestRun>
+
+  <addTask command="readoutrun->FormOutputFile()" value="ON"/>
+
+</TRestManager>

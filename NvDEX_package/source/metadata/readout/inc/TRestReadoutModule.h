@@ -45,6 +45,8 @@ class TRestReadoutModule : public TObject {
     Double_t fModuleOriginY;  ///< The module y-position (left-bottom corner)
                               ///< relative to the readout plane position.
 
+    Bool_t ContainsLocal(TVector2 pos, Double_t tolerance) const;
+    Bool_t fHexagonal = false;  ///< Flat-top hexagon inside the module bounding box.
     Double_t fModuleSizeX;  ///< X-size of the module. All pixels should be
                             ///< containned within this size.
     Double_t fModuleSizeY;  ///< Y-size of the module. All pixels should be
@@ -61,6 +63,7 @@ class TRestReadoutModule : public TObject {
     std::vector<TRestReadoutChannel> fReadoutChannel;  ///< A vector of the instances of TRestReadoutChannel
                                                        ///< containned in the readout module.
 
+    std::vector<std::vector<int>> fCandidates;  //! Transient channel candidates for each grid cell
     TRestReadoutMapping fMapping;  ///< The readout module uniform grid mapping.
 
     Double_t fTolerance;  ///< Tolerance allowed in overlaps at the pixel
@@ -234,6 +237,9 @@ class TRestReadoutModule : public TObject {
     TVector2 GetPixelCenter(TRestReadoutPixel* pix);
     Bool_t GetPixelTriangle(TRestReadoutPixel* pix);
 
+    void SetHexagonal(Bool_t value) { fHexagonal = value; }
+    Bool_t IsHexagonal() const { return fHexagonal; }
+    Int_t GetNumberOfVertices() const { return fHexagonal ? 6 : 4; }
     TVector2 GetVertex(int n) const;
 
     void AddChannel(TRestReadoutChannel& rChannel);
@@ -249,6 +255,6 @@ class TRestReadoutModule : public TObject {
     // Destructor
     virtual ~TRestReadoutModule();
 
-    ClassDef(TRestReadoutModule, 1);
+    ClassDef(TRestReadoutModule, 2);
 };
 #endif

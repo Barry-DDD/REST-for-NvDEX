@@ -123,11 +123,11 @@ Double_t TRestReadoutPlane::GetX(Int_t modID, Int_t chID) {
         Double_t sX = rChannel->GetPixel(0)->GetSize().X();
         Double_t sY = rChannel->GetPixel(0)->GetSize().Y();
 
-        if (sX > 2 * sY) return x;
+        if (sX > 2 * sY) return x + fPosition.X();
 
         x = rModule->GetPixelCenter(chID, 0).X();
 
-        return x;
+        return x + fPosition.X();
     }
 
     if (rChannel->GetNumberOfPixels() > 1) {
@@ -163,7 +163,7 @@ Double_t TRestReadoutPlane::GetX(Int_t modID, Int_t chID) {
         }
     }
 
-    return x;
+    return x + fPosition.X();
 }
 
 ///////////////////////////////////////////////
@@ -189,11 +189,11 @@ Double_t TRestReadoutPlane::GetY(Int_t modID, Int_t chID) {
         Double_t sX = rChannel->GetPixel(0)->GetSize().X();
         Double_t sY = rChannel->GetPixel(0)->GetSize().Y();
 
-        if (sY > 2 * sX) return y;
+        if (sY > 2 * sX) return y + fPosition.Y();
 
         y = rModule->GetPixelCenter(chID, 0).Y();
 
-        return y;
+        return y + fPosition.Y();
     }
 
     if (rChannel->GetNumberOfPixels() > 1) {
@@ -229,7 +229,7 @@ Double_t TRestReadoutPlane::GetY(Int_t modID, Int_t chID) {
         }
     }
 
-    return y;
+    return y + fPosition.Y();
 }
 
 ///////////////////////////////////////////////
@@ -304,9 +304,7 @@ Bool_t TRestReadoutPlane::isDaqIDInside(Int_t daqId) {
 /// otherwise
 ///
 Int_t TRestReadoutPlane::isZInsideDriftVolume(TVector3 pos) {
-    TVector3 posNew = TVector3(pos.X() - fPosition.X(), pos.Y() - fPosition.Y(), pos.Z());
-
-    Double_t distance = GetDistanceTo(posNew);
+    const Double_t distance = GetDistanceTo(pos);
 
     if (distance > 0 && distance < fTotalDriftDistance) return 1;
 
@@ -340,10 +338,9 @@ Int_t TRestReadoutPlane::GetModuleIDFromPosition(Double_t x, Double_t y, Double_
 /// it returns -1.
 ///
 Int_t TRestReadoutPlane::GetModuleIDFromPosition(TVector3 pos) {
-    TVector3 posNew = TVector3(pos.X() - fPosition.X(), pos.Y() - fPosition.Y(), pos.Z());
+    const Double_t distance = GetDistanceTo(pos);
 
-    Double_t distance = GetDistanceTo(posNew);
-
+    const TVector3 posNew = pos - fPosition;
     if (distance > 0 && distance < fTotalDriftDistance) {
         for (int m = 0; m < GetNumberOfModules(); m++)
             if (fReadoutModules[m].isInside(posNew.X(), posNew.Y())) return fReadoutModules[m].GetModuleID();
@@ -409,12 +406,13 @@ TH2Poly* TRestReadoutPlane::GetReadoutHistogram() {
             Int_t nPixels = channel->GetNumberOfPixels();
 
             for (int px = 0; px < nPixels; px++) {
-                for (int v = 0; v < 6; v++) {
-                    x[v] = module->GetPixelVertex(ch, px, v).X();
-                    y[v] = module->GetPixelVertex(ch, px, v).Y();
+                const int vertices = channel->GetPixel(px)->GetNumberOfVertices();
+                for (int v = 0; v < vertices; v++) {
+                    x[v] = module->GetPixelVertex(ch, px, v).X() + fPosition.X();
+                    y[v] = module->GetPixelVertex(ch, px, v).Y() + fPosition.Y();
                 }
 
-                readoutHistogram->AddBin(6, x, y);
+                readoutHistogram->AddBin(vertices, x, y);
             }
         }
     }
@@ -428,17 +426,17 @@ TH2Poly* TRestReadoutPlane::GetReadoutHistogram() {
 /// \brief Finds the xy boundaries of the readout plane delimited by the modules
 ///
 void TRestReadoutPlane::GetBoundaries(double& xmin, double& xmax, double& ymin, double& ymax) {
-    Double_t x[4];
-    Double_t y[4];
+    Double_t x[6];
+    Double_t y[6];
 
     xmin = 1E9, xmax = -1E9, ymin = 1E9, ymax = -1E9;
 
     for (int mdID = 0; mdID < this->GetNumberOfModules(); mdID++) {
         TRestReadoutModule* module = &fReadoutModules[mdID];
 
-        for (int v = 0; v < 4; v++) {
-            x[v] = module->GetVertex(v).X();
-            y[v] = module->GetVertex(v).Y();
+        for (int v = 0; v < module->GetNumberOfVertices(); v++) {
+            x[v] = module->GetVertex(v).X() + fPosition.X();
+            y[v] = module->GetVertex(v).Y() + fPosition.Y();
 
             if (x[v] < xmin) xmin = x[v];
             if (y[v] < ymin) ymin = y[v];

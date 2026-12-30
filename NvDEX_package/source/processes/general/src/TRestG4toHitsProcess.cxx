@@ -110,7 +110,8 @@ TRestEvent *TRestG4toHitsProcess::ProcessEvent(TRestEvent *evInput)
             y = fG4Event->GetTrack(i)->GetHits()->fY[j];
             z = fG4Event->GetTrack(i)->GetHits()->fZ[j];
             E = fG4Event->GetTrack(i)->GetHits()->fEnergy[j];
-            t = fG4Event->GetTrack(i)->GetHits()->GetHitTime(j);
+            // Geant4 global time is stored in ns. REST hit and drift times are in us.
+            t = fG4Event->GetTrack(i)->GetHits()->GetHitTime(j) / 1000.;
 
             Bool_t addHit = true;
             if (fVolumeId.size() > 0)

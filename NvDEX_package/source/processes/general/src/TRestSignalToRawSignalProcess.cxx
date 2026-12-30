@@ -1,3 +1,5 @@
+#include <stdexcept>
+#include <algorithm>
 /*************************************************************************
  * This file is part of the REST software framework.                     *
  *                                                                       *
@@ -146,7 +148,7 @@ TRestSignalToRawSignalProcess::TRestSignalToRawSignalProcess(char *cfgFileName)
 ///
 TRestSignalToRawSignalProcess::~TRestSignalToRawSignalProcess()
 {
-    delete fInputSignalEvent;
+    delete fInputEvent;
     delete fOutputRawSignalEvent;
 }
 
@@ -212,7 +214,8 @@ TRestEvent *TRestSignalToRawSignalProcess::ProcessEvent(TRestEvent *evInput)
 {
     fInputSignalEvent = (TRestSignalEvent *)evInput;
 
-    if (GetVerboseLevel() >= REST_Debug && fInputSignalEvent->GetNumberOfSignals() <= 0)
+    fOutputRawSignalEvent->Initialize();
+    if (fInputSignalEvent->GetNumberOfSignals() <= 0)
     {
         cout << "TRestSignalToRawSignalProcess: abnormal numbers of signals. ("
              << fInputSignalEvent->GetNumberOfSignals() << ")" << endl;
@@ -227,84 +230,26 @@ TRestEvent *TRestSignalToRawSignalProcess::ProcessEvent(TRestEvent *evInput)
     fOutputRawSignalEvent->SetTimeStamp(fInputSignalEvent->GetTimeStamp());
     fOutputRawSignalEvent->SetSubEventTag(fInputSignalEvent->GetSubEventTag());
 
-    // The time event window is defined (tStart, tEnd)
-    Double_t tStart = 0;
-    Double_t tEnd = 10000;
-    if (fTriggerMode == "firstDeposit")
-    {
-        tStart = fInputSignalEvent->GetMinTime() - fTriggerDelay * fSampling;
-        tEnd = fInputSignalEvent->GetMinTime() + (fNPoints - fTriggerDelay) * fSampling;
-    }
-    else if (fTriggerMode == "integralThreshold")
-    {
-        Double_t maxT = fInputSignalEvent->GetMaxTime();
-        Double_t minT = fInputSignalEvent->GetMinTime();
-        // cout << " ! " << minT << " ! " << maxT << " ! " << maxT - minT << " ! " <<endl;
-
-        for (Double_t t = minT - fNPoints * fSampling; t <= maxT + fNPoints * fSampling; t = t + fSampling)
-        {
-            Double_t en = fInputSignalEvent->GetIntegralWithTime(t, t + (fSampling * fNPoints) / 2.);
-
-            if (en > fIntegralThreshold)
-            {
-                // tStart = t - fTriggerDelay * fSampling < 0 ? minT - fTriggerDelay * fSampling : t -
-                // fTriggerDelay * fSampling;
-                tStart = TMath::Max(t - fTriggerDelay * fSampling, minT - fTriggerDelay * fSampling);
-                tEnd = tStart + fNPoints * fSampling;
-                // cout << t << " ! " << minT - fNPoints * fSampling << endl;
-                // cout << minT << " ! " << fNPoints * fSampling << " ! " << t << " ! " << tStart << " ! "
-                // << tEnd << endl;
-                break;
-            }
+    const double first = fInputSignalEvent->GetMinTime();
+    double trigger = first;
+    if (fTriggerMode == "fixed") trigger = fTriggerTime;
+    if (fTriggerMode == "integralThreshold") {
+        const double window = fTriggerWindow * fSampling;
+        const double last = fInputSignalEvent->GetMaxTime();
+        bool triggered = false;
+        for (double t = first - window + fSampling; t <= last; t += fSampling) {
+            if (fInputSignalEvent->GetIntegralWithTime(t, t + window) <= fIntegralThreshold) continue;
+            trigger = std::max(first, t);
+            triggered = true;
+            break;
         }
+        if (!triggered) return nullptr;
     }
-    else
-    {
-        if (GetVerboseLevel() >= REST_Warning)
-        {
-            cout << "REST WARNING. TRestSignalToRawSignalProcess. fTriggerMode not "
-                    "recognized!"
-                 << endl;
-            cout << "Setting fTriggerMode to firstDeposit" << endl;
-        }
-
-        fTriggerMode = "firstDeposit";
-        tStart = fInputSignalEvent->GetMinTime() - fTriggerDelay * fSampling;
-        tEnd = fInputSignalEvent->GetMinTime() + (fNPoints - fTriggerDelay) * fSampling;
-    }
-
-    if (tStart == 0)
-    {
-        if (GetVerboseLevel() >= REST_Debug)
-        {
-            cout << endl;
-            cout << "REST WARNING. TRestSignalToRawSignalProcess. tStart was not "
-                    "defined."
-                 << endl;
-            cout << "Setting tStart = 0. tEnd = fNPoints * fSampling" << endl;
-            cout << endl;
-        }
-
-        tStart = fInputSignalEvent->GetMinTime() - fTriggerDelay * fSampling;
-        tEnd = fInputSignalEvent->GetMinTime() + (fNPoints - fTriggerDelay) * fSampling;
-    }
-
-    if (GetVerboseLevel() >= REST_Debug)
-    {
-        cout << "tStart : " << tStart << " ms " << endl;
-        cout << "tEnd : " << tEnd << " ms " << endl;
-        GetChar();
-    }
-    // Double_t totalData = 0;
-    // Double_t totalValue = 0;
-    // Double_t totalPoint = 0;
-    // cout << tEnd - tStart << " ! " <<endl;
-    // cout << " ! " << tStart << " ! " << tEnd << " ! " << tEnd - tStart << " ! " << endl;
+    const double tStart = trigger - fTriggerDelay * fSampling;
+    const double tEnd = tStart + fNPoints * fSampling;
     for (int n = 0; n < fInputSignalEvent->GetNumberOfSignals(); n++)
     {
-        Double_t sData[fNPoints];
-        for (int i = 0; i < fNPoints; i++)
-            sData[i] = 0;
+        std::vector<double> sData(fNPoints, 0.);
         TRestSignal *sgnl = fInputSignalEvent->GetSignal(n);
         Int_t signalID = sgnl->GetSignalID();
 
@@ -315,45 +260,18 @@ TRestEvent *TRestSignalToRawSignalProcess::ProcessEvent(TRestEvent *evInput)
             if (GetVerboseLevel() >= REST_Debug)
                 cout << "Sample : " << m << " T : " << t << " D : " << d << endl;
 
-            if (t > tStart && t < tEnd)
-            {
-                // convert physical time (in us) to timeBin
-                Int_t timeBin = (Int_t)((t - tStart) / fSampling);
-                // cout << timeBin << endl;
-                // if (m < 20)
-                // cout << timeBin << " ! " << t << " ! " << tStart << " ! " << tStart << " ! " << endl;
-                if (GetVerboseLevel() >= REST_Warning)
-                    if (timeBin < 0 || timeBin > fNPoints)
-                    {
-                        cout << "Time bin out of range!!! bin value : " << timeBin << endl;
-                        timeBin = 0;
-                    }
-
-                sData[timeBin] += fGain * sgnl->GetData(m);
-                // totalData += sData[timeBin];
-            }
+            if (t < tStart || t >= tEnd) continue;
+            const int bin = static_cast<int>((t - tStart) / fSampling);
+            if (bin >= 0 && bin < fNPoints) sData[bin] += fGain * d;
         }
-
-        if (GetVerboseLevel() >= REST_Warning)
-            for (int x = 0; x < fNPoints; x++)
-                if (sData[x] < -32768. || sData[x] > 32768.)
-                {
-                    cout << "REST Warning : data is outside short range : " << sData[x] << endl;
-                    return NULL;
-                }
 
         TRestRawSignal rSgnl;
         rSgnl.SetSignalID(signalID);
         for (int x = 0; x < fNPoints; x++)
         {
-            if (sData[x] < -32768. || sData[x] > 32768.)
-                fOutputRawSignalEvent->SetOK(false);
-
-            Double_t value = sData[x];
-            // totalValue += value;
-            rSgnl.AddPoint(value);
-            // Double_t Point = rSgnl.GetData(x);
-            // totalPoint += Point;
+            const double value = sData[x];
+            if (value < fAdcMin || value > fAdcMax) fOutputRawSignalEvent->SetOK(false);
+            rSgnl.AddPoint(std::max(fAdcMin, std::min(fAdcMax, value)));
         }
         fOutputRawSignalEvent->AddSignal(rSgnl);
     }
@@ -372,10 +290,18 @@ TRestEvent *TRestSignalToRawSignalProcess::ProcessEvent(TRestEvent *evInput)
 ///
 void TRestSignalToRawSignalProcess::InitFromConfigFile()
 {
-    fSampling = GetDblParameterWithUnits("sampling");
+    fSampling = GetDblParameterWithUnits("sampling", 1.);
     fNPoints = StringToInteger(GetParameter("Npoints", "512"));
     fTriggerMode = GetParameter("triggerMode", "firstDeposit");
-    fTriggerDelay = StringToInteger(GetParameter("triggerDelay", 100));
+    fTriggerTime = GetDblParameterWithUnits("triggerTime", 0.);
+    fTriggerDelay = StringToInteger(GetParameter("triggerDelay", "100"));
     fGain = StringToDouble(GetParameter("gain", "100"));
     fIntegralThreshold = StringToDouble(GetParameter("integralThreshold", "1229"));
+    fTriggerWindow = StringToInteger(GetParameter("triggerWindow", std::to_string(std::max(1, fNPoints / 2)).c_str()));
+    fAdcMin = StringToDouble(GetParameter("adcMin", "-32768"));
+    fAdcMax = StringToDouble(GetParameter("adcMax", "32767"));
+    if (!(fSampling > 0 && fNPoints > 0 && fTriggerDelay >= 0 && fTriggerDelay < fNPoints &&
+          fTriggerWindow > 0 && fTriggerWindow <= fNPoints && fAdcMin < fAdcMax && fGain > 0) ||
+        (fTriggerMode != "firstDeposit" && fTriggerMode != "integralThreshold" && fTriggerMode != "fixed"))
+        throw std::invalid_argument("Invalid digitizer parameters");
 }

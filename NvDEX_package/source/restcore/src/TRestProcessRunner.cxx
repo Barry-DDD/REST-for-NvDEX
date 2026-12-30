@@ -422,7 +422,7 @@ void TRestProcessRunner::RunProcess() {
     }
 
     if (ConsoleHelper::kbhit())
-        while (getchar() != '\n')
+        for (int ch = getchar(); ch != EOF && ch != '\n'; ch = getchar())
             ;  // clear buffer
 
     // cursorDown(4);

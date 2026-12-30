@@ -54,6 +54,7 @@
      void ReadBiasing();
  
      void ReadEventDataFile(TString fName);
+     Int_t ReadSimpleParticleTableFile(TString fileName);
      Int_t ReadNewDecay0File(TString fileName);
      Int_t ReadOldDecay0File(TString fileName);
      Int_t ReadDecay0FileWithPositionandTime(TString fileName);

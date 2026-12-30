@@ -38,10 +38,15 @@ class TRestIonDiffusionProcess : public TRestEventProcess {
     void LoadDefaultConfig();
 
    protected:
-    Double_t fElectricField;  // in V/mm
+    Double_t fElectricField;  // in V/cm
     Double_t fAttachment;     // in mm
     Double_t fGasPressure;    // in atm
-    Double_t fWvalue;
+    Double_t fWvalue = 32;  ///< eV
+    Double_t fTemperature = 293.15;  ///< K
+    Double_t fFano = 0.19;
+    Double_t fSeF6Fraction = 0.666;
+    Double_t fMobility6 = 0.466;  ///< cm2/(V s)
+    Double_t fMobility5 = 0.503;  ///< cm2/(V s)
     Double_t fLonglDiffCoeff;  // in mm^0.5
     Double_t fTransDiffCoeff;  // in mm^0.5
     Bool_t fPoissonElectronExcitation;
@@ -63,13 +68,13 @@ class TRestIonDiffusionProcess : public TRestEventProcess {
     void PrintMetadata() {
         BeginPrintProcess();
 
-        metadata << " eField : " << fElectricField << " V/mm" << endl;
-        metadata << " max drift distance : " << "1690" << " mm" << endl;
+        metadata << " eField : " << fElectricField << " V/cm" << endl;
         metadata << " gas pressure : " << fGasPressure << " atm" << endl;
-        metadata << " ionization_energy value : " << "32" << " eV" << endl;
 
         // metadata << " Maximum number of hits : " << fMaxHits << endl;
 
+        metadata << " W (eV): " << fWvalue << " Fano: " << fFano << " T (K): " << fTemperature << endl;
+        metadata << " SeF6 fraction: " << fSeF6Fraction << " mobilities: " << fMobility6 << ", " << fMobility5 << endl;
         metadata << " seed : " << fSeed << endl;
 
         EndPrintProcess();
@@ -87,7 +92,7 @@ class TRestIonDiffusionProcess : public TRestEventProcess {
     // Destructor
     ~TRestIonDiffusionProcess();
 
-    ClassDef(TRestIonDiffusionProcess, 1);  // Template for a REST "event process" class inherited from
+    ClassDef(TRestIonDiffusionProcess, 2);  // Template for a REST "event process" class inherited from
                                             // TRestEventProcess
 };
 #endif

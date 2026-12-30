@@ -53,9 +53,13 @@ set(incdir ${PROJECT_SOURCE_DIR}/include ${ROOT_INCLUDE_DIRS} ${REST_PATH}/inclu
 endif()
 
 if(DEFINED rest_libraries)
-set(lnklib ${Geant4_LIBRARIES} ${ROOT_LIBRARIES} -lGui  -lEve -lGeom -lGdml -lMinuit ${rest_libraries})
+set(rest_g4_libraries "${rest_libraries}")
+string(REPLACE "-lGui" "" rest_g4_libraries "${rest_g4_libraries}")
+string(REPLACE "-lEve" "" rest_g4_libraries "${rest_g4_libraries}")
+string(REPLACE "-lRGL" "" rest_g4_libraries "${rest_g4_libraries}")
+set(lnklib ${Geant4_LIBRARIES} ${ROOT_LIBRARIES} -lGeom -lGdml -lMinuit ${rest_g4_libraries})
 else()
-set(lnklib ${Geant4_LIBRARIES} ${ROOT_LIBRARIES} -lGui  -lEve -lGeom -lGdml -lMinuit -L${REST_PATH}/lib/ -lRestTools -lRestCore -lRestEvents -lRestMetadata )
+set(lnklib ${Geant4_LIBRARIES} ${ROOT_LIBRARIES} -lGeom -lGdml -lMinuit -L${REST_PATH}/lib/ -lRestTools -lRestCore -lRestEvents -lRestMetadata )
 message( "\n++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++++\n
           After \"make install\" restG4 will be installed in ${REST_PATH}/bin\n\n
           You can directly use it!
@@ -75,7 +79,7 @@ file(GLOB headers ${PROJECT_SOURCE_DIR}/include/*.hh ${Garfield_INCLUDE_DIRS}/*.
 # Add the executable, and link it to the Geant4 libraries
 #
 add_executable(restG4 restG4.cc ${sources} ${headers})
-target_link_libraries(restG4 ${lnklib})
+target_link_libraries(restG4 ${lnklib} -Wl,-rpath-link,${ROOT_LIBRARY_DIR})
 
 
 #----------------------------------------------------------------------------

@@ -27,6 +27,7 @@ class TRestRawSignalAddNoiseProcess : public TRestEventProcess {
 
     void LoadDefaultConfig();
 
+    UInt_t fSeed = 0;
     Double_t fNoiseLevel;
     Double_t fNoiseMean;
 
@@ -61,7 +62,7 @@ class TRestRawSignalAddNoiseProcess : public TRestEventProcess {
     ~TRestRawSignalAddNoiseProcess();
 
     ClassDef(TRestRawSignalAddNoiseProcess,
-             1);  // Template for a REST "event process" class inherited from
+             2);  // Template for a REST "event process" class inherited from
                   // TRestEventProcess
 };
 #endif

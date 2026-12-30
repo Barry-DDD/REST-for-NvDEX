@@ -45,6 +45,11 @@ class TRestHitsToSignalProcess : public TRestEventProcess {
     Double_t fSampling;       // us
     Double_t fGasPressure;    // atm
     Double_t fElectricField;  // V/cm
+    TString fWidthFile;
+    Double_t fGapThreshold = 10;
+    Bool_t fUseIonVelocities = false;
+    Double_t fVelocity6 = 21.8923;  ///< cm/s
+    Double_t fVelocity5 = 23.6305;  ///< cm/s
     Double_t fDriftVelocity;  // mm/us
 
    public:
@@ -62,7 +67,10 @@ class TRestHitsToSignalProcess : public TRestEventProcess {
         metadata << "Sampling : " << fSampling << " us" << endl;
         metadata << "Electric field : " << fElectricField << " V/cm" << endl;
         metadata << "Gas pressure : " << fGasPressure << " atm" << endl;
-        metadata << "Drift velocity : " << fDriftVelocity << " mm/us" << endl;
+        if (fUseIonVelocities)
+            metadata << "SeF6/SeF5 drift velocities: " << fVelocity6 << ", " << fVelocity5 << " cm/s" << endl;
+        else
+            metadata << "Drift velocity : " << fDriftVelocity << " mm/us" << endl;
 
         EndPrintProcess();
     }
@@ -78,7 +86,7 @@ class TRestHitsToSignalProcess : public TRestEventProcess {
     ~TRestHitsToSignalProcess();
 
     ClassDef(TRestHitsToSignalProcess,
-             1);  // Template for a REST "event process" class inherited from
+             3);  // Template for a REST "event process" class inherited from
                   // TRestEventProcess
 };
 #endif

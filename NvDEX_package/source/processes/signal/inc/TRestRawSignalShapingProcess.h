@@ -47,6 +47,8 @@ class TRestRawSignalShapingProcess : public TRestEventProcess {
     // add here the members of your event process
     TString fResponseFilename;
 
+    Double_t fSamplingUs = 4000, fDecayUs = 1200000, fRiseUs = 0;
+    Int_t fResponseLength = 0;  ///< samples, zero uses the original shapingTime rule
     TString fShapingType;
 
     Double_t fShapingTime;
@@ -87,7 +89,7 @@ class TRestRawSignalShapingProcess : public TRestEventProcess {
     ~TRestRawSignalShapingProcess();
 
     ClassDef(TRestRawSignalShapingProcess,
-             2);  // Template for a REST "event process" class inherited from
+             3);  // Template for a REST "event process" class inherited from
                   // TRestEventProcess
 };
 #endif

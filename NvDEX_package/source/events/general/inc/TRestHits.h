@@ -134,7 +134,7 @@ class TRestHits : public TObject {
     Double_t GetEnergyY();
 
     Double_t GetEnergy(int n) { return ((Double_t)fEnergy[n]); }  // return value in keV
-    Int_t Getparticle_type(int n) { return ((Int_t)fparticle_type[n]); }  // return particle_type 0 is SeF5 , 1 is SeF6
+    Int_t Getparticle_type(int n) { return ((Int_t)fparticle_type[n]); }  // return particle_type 0 is SeF6, 1 is SeF5
     Double_t GetPreEnergy( int n ) { return ( (Double_t) fPreEnergy[n]); } //return value in keV
     Double_t GetPosEnergy( int n ) { return ( (Double_t) fPosEnergy[n]); } //return value in keV
 

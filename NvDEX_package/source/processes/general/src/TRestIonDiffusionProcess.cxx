@@ -1,3 +1,4 @@
+#include <stdexcept>
 ///______________________________________________________________________________
 ///______________________________________________________________________________
 ///
@@ -31,7 +32,8 @@ TRestIonDiffusionProcess::TRestIonDiffusionProcess(char* cfgFileName) {
 //______________________________________________________________________________
 TRestIonDiffusionProcess::~TRestIonDiffusionProcess() {
     delete fOutputHitsEvent;
-    delete fInputHitsEvent;
+    delete fRandom;
+    delete fInputEvent;
 }
 
 void TRestIonDiffusionProcess::LoadDefaultConfig() {
@@ -52,7 +54,7 @@ void TRestIonDiffusionProcess::Initialize() {
 
     fTransDiffCoeff = 0;
     fLonglDiffCoeff = 0;
-    fWvalue = 0;
+    fWvalue = 32;
     settingCoeff = 0;
 
     fOutputHitsEvent = new TRestHitsEvent();
@@ -74,28 +76,13 @@ void TRestIonDiffusionProcess::LoadConfig(string cfgFilename, string name) {
 //______________________________________________________________________________
 void TRestIonDiffusionProcess::InitProcess() {
     fGas = (TRestGas*)GetGasMetadata();
-    if (fGas == NULL) {
-        cout << "REST WARNING : Gas has not been initialized" << endl;
-    } else {
-        if (fGasPressure <= 0)
-            fGasPressure = fGas->GetPressure();
-        else
-            fGas->SetPressure(fGasPressure);
+    if (fGasPressure <= 0) fGasPressure = fGas ? fGas->GetPressure() : 1.;
 
-        if (fWvalue <= 0) fWvalue = fGas->GetWvalue();
-
-        if (fLonglDiffCoeff <= 0)
-            fLonglDiffCoeff = fGas->GetLongitudinalDiffusion(fElectricField);  // (cm)^1/2
-
-        if (fTransDiffCoeff <= 0)
-            fTransDiffCoeff = fGas->GetTransversalDiffusion(fElectricField);  // (cm)^1/2
-    }
-
-    if (settingCoeff) {
-        Double_t coeff = settingCoeff / fTransDiffCoeff;
-        fTransDiffCoeff = settingCoeff;
-        fLonglDiffCoeff = fLonglDiffCoeff * coeff;
-    }
+    if (!(fGasPressure > 0 && fElectricField > 0 && fTemperature > 0 && fWvalue > 0 &&
+          fFano >= 0 && fSeF6Fraction >= 0 && fSeF6Fraction <= 1 &&
+          fMobility6 > 0 && fMobility5 > 0))
+        throw std::invalid_argument("Invalid ion diffusion parameters");
+    fRandom->SetSeed(fSeed);
 
     fReadout = (TRestReadout*)GetReadoutMetadata();
     if (fReadout == NULL) {
@@ -107,81 +94,49 @@ void TRestIonDiffusionProcess::InitProcess() {
 //______________________________________________________________________________
 TRestEvent* TRestIonDiffusionProcess::ProcessEvent(TRestEvent* evInput) {
     fInputHitsEvent = (TRestHitsEvent*)evInput;
+    fOutputHitsEvent->Initialize();
     fOutputHitsEvent->SetEventInfo(fInputHitsEvent);
 
     Int_t nHits = fInputHitsEvent->GetNumberOfHits();
     if (nHits <= 0) return NULL;
 
-    const Double_t Boltzmann_const = 1.380e-23;
-    const Double_t elementary_charge = 1.602e-19;  // in C
-    const Double_t temperature = 293.1500;         // in K
-    const Double_t ionization_energy = 32;       // in eV
-    const Double_t Fano = 0.19;                    // for Se at 10bar
-    Double_t totalEnergy = 0 ;
-
-    Double_t drift_mu0_neg[2] = {0.466, 0.503};  
-    // Double_t drift_mu0_pos[6] = {0.466, 0.503, 0.546, 0.599, 0.663, 0.746}; // TODO
-    Double_t drift_v_neg[2];
-    Double_t Dt_neg[2];
-    Double_t Dl_neg[2];
-    Double_t distance_trans_neg[2];
-    Double_t distance_long_neg[2];
-    Double_t particle_select_neg;
-    Int_t particle_type_rm_neg;
-
-    for (int n = 0; n < nHits; n++) {
-        TRestHits* hits = fInputHitsEvent->GetHits();
-        Double_t eDep = hits->GetEnergy(n);
-        Double_t x = hits->GetX(n);
-        Double_t y = hits->GetY(n);
-        Double_t z = hits->GetZ(n);
-        Double_t t = hits->GetTime(n);
-        // std::cout << "Input hit info - x: " << x << ", y: " << y << ", z: " << z
-        //   << ", E: " << eDep << ", t: " << t << " ns" << std::endl;
-        TRestReadoutPlane* plane = &(*fReadout)[0];
-        Double_t L = plane->GetDistanceTo(x, y, z);
-        Double_t mIon = eDep * 1000 / ionization_energy;
-        Double_t sIon = sqrt(Fano * mIon);
-        Int_t nIon = (int)fRandom->Gaus(mIon, sIon);
-        if (nIon < 0)  
-            nIon = 0;
-        if (nIon == 0) continue;
-
-        for (int k = 0; k < nIon; k++) {
-            Double_t particle_select_neg = fRandom->Uniform(0.0, 1.0);
-            
-            if (particle_select_neg < 0.666)  // 66.6% SeF6; 33.3% SeF5;
-            {
-                particle_type_rm_neg = 0;
-            } else {
-                particle_type_rm_neg = 1;
-            }
-            for (int i = 0; i < 2; i++) {
-                drift_v_neg[i] =
-                    (1. / fGasPressure) * (temperature / 273) * drift_mu0_neg[i] * fElectricField;
-                Dt_neg[i] =
-                    (drift_mu0_neg[i] * Boltzmann_const * temperature) / (elementary_charge * fGasPressure);
-                Dl_neg[i] =
-                    (drift_mu0_neg[i] * Boltzmann_const * temperature) / (elementary_charge * fGasPressure);
-                distance_trans_neg[i] = sqrt((2. * Dt_neg[i] * L / 10) / drift_v_neg[i]);
-                distance_long_neg[i] = sqrt((2. * Dl_neg[i] * L / 10) / drift_v_neg[i]);
-            }
-
-            // nagetive Ion
-            // gauss random
-            Double_t xDiff = x + fRandom->Gaus(0, 10 * distance_trans_neg[particle_type_rm_neg]);
-            Double_t yDiff = y + fRandom->Gaus(0, 10 * distance_trans_neg[particle_type_rm_neg]);
-            Double_t zDiff = z + fRandom->Gaus(0, 10 * distance_long_neg[particle_type_rm_neg]);
-            // fOutputHitsEvent->AddHit(xDiff, yDiff, zDiff,ionization_energy * REST_Units::keV / REST_Units::eV, particle_type_rm_neg);
-            fOutputHitsEvent->AddHit(xDiff, yDiff, zDiff,ionization_energy * REST_Units::keV / REST_Units::eV,particle_type_rm_neg,t,-1, -1);
-            
-        }
-        // totalEnergy+=ionization_energy*nIon/1000;
+    // REST stores E in V/cm, distances in mm and deposited energy in keV.
+    // Retain the original NvDEx thermal model, including its 273 K reference.
+    const double thermalVoltage = 1.380e-23 * fTemperature / 1.602e-19;
+    const double mobility[] = {fMobility6, fMobility5};
+    double variancePerMm[2];
+    for (int i = 0; i < 2; ++i) {
+        const double velocity = mobility[i] * fTemperature / 273. * fElectricField / fGasPressure;
+        const double diffusion = mobility[i] * thermalVoltage / fGasPressure;
+        variancePerMm[i] = 20. * diffusion / velocity;
     }
-    // cout<<"realE_value = "<<totalEnergy<<endl;
-    // std::ofstream zOutFile("realE_value.txt", std::ios::app);
-    // zOutFile << totalEnergy << std::endl;
-    // zOutFile.close();
+    auto* hits = fInputHitsEvent->GetHits();
+    for (int n = 0; n < nHits; ++n) {
+        const double energy = hits->GetEnergy(n);
+        if (!(energy > 0)) continue;
+        const double x = hits->GetX(n), y = hits->GetY(n), z = hits->GetZ(n);
+        const double time = hits->GetTime(n);
+        double distance = -1;
+        for (int p = 0; p < fReadout->GetNumberOfReadoutPlanes(); ++p) {
+            auto* plane = fReadout->GetReadoutPlane(p);
+            if (!plane->isZInsideDriftVolume(TVector3(x, y, z))) continue;
+            distance = plane->GetDistanceTo(x, y, z);
+            break;
+        }
+        if (distance < 0) continue;
+        const double mean = energy * REST_Units::eV / fWvalue;
+        const int count = static_cast<int>(fRandom->Gaus(mean, sqrt(fFano * mean)));
+        const double sigma[] = {sqrt(variancePerMm[0] * distance), sqrt(variancePerMm[1] * distance)};
+        for (int k = 0; k < count; ++k) {
+            const int species = fRandom->Uniform() < fSeF6Fraction ? 0 : 1;
+            const double width = sigma[species];
+            const double dx = fRandom->Gaus(0, width);
+            const double dy = fRandom->Gaus(0, width);
+            const double dz = fRandom->Gaus(0, width);
+            fOutputHitsEvent->AddHit(x + dx, y + dy, z + dz, fWvalue / REST_Units::eV,
+                                     species, time, -1, -1);
+        }
+    }
     return fOutputHitsEvent;
 }
 
@@ -191,9 +146,15 @@ void TRestIonDiffusionProcess::EndProcess() {}
 //______________________________________________________________________________
 void TRestIonDiffusionProcess::InitFromConfigFile() {
     // TODO add pressure units
-    fGasPressure = GetDblParameterWithUnits("gasPressure", -1.);
+    fGasPressure = StringToDouble(GetParameter("gasPressure", "-1"));
     fElectricField = GetDblParameterWithUnits("electricField", -1.);
-    fWvalue = GetDblParameterWithUnits("Wvalue", (double)0) * REST_Units::eV;
+    fWvalue = GetParameter("Wvalue", "").empty() || GetUnits("Wvalue").empty() ? StringToDouble(GetParameter("Wvalue", "32"))
+                                         : GetDblParameterWithUnits("Wvalue") * REST_Units::eV;
+    fTemperature = StringToDouble(GetParameter("temperature", "293.15"));
+    fFano = StringToDouble(GetParameter("fanoFactor", "0.19"));
+    fSeF6Fraction = StringToDouble(GetParameter("seF6Fraction", "0.666"));
+    fMobility6 = StringToDouble(GetParameter("seF6Mobility", "0.466"));
+    fMobility5 = StringToDouble(GetParameter("seF5Mobility", "0.503"));
     fAttachment = StringToDouble(GetParameter("attachment", "0"));
     fLonglDiffCoeff = StringToDouble(GetParameter("longitudinalDiffusionCoefficient", "-1"));
     if (fLonglDiffCoeff == -1)

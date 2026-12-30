@@ -173,13 +173,13 @@ void PhysicsList::InitializePhysicsLists() {
   }
 
   // Hadronic PhysicsList
-  if (restPhysList->FindPhysicsList("G4HadronPhysicsQGSP_BIC_HP") >= 0)
+  if (restPhysList->FindPhysicsList("G4HadronElasticPhysicsHP") >= 0)
     fHadronPhys.push_back(new G4HadronElasticPhysicsHP());
 
   if (restPhysList->FindPhysicsList("G4IonBinaryCascadePhysics") >= 0)
     fHadronPhys.push_back(new G4IonBinaryCascadePhysics());
 
-  if (restPhysList->FindPhysicsList("G4HadronElasticPhysicsHP") >= 0)
+  if (restPhysList->FindPhysicsList("G4HadronPhysicsQGSP_BIC_HP") >= 0)
     fHadronPhys.push_back(new G4HadronPhysicsQGSP_BIC_HP());
 
   if (restPhysList->FindPhysicsList("G4NeutronTrackingCut") >= 0)
@@ -235,7 +235,7 @@ void PhysicsList::ConstructProcess() {
   for (size_t i = 0; i < fHadronPhys.size(); i++)
     fHadronPhys[i]->ConstructProcess();
 
-  if (restPhysList->FindPhysicsList("G4RadioactiveDecay")) {
+  if (restPhysList->FindPhysicsList("G4RadioactiveDecay") >= 0) {
     G4RadioactiveDecay* radioactiveDecay = new G4RadioactiveDecay();
 
     radioactiveDecay->SetHLThreshold(nanosecond);

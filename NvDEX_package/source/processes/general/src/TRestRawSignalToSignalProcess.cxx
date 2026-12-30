@@ -1,3 +1,4 @@
+#include <stdexcept>
 /*************************************************************************
  * This file is part of the REST software framework.                     *
  *                                                                       *
@@ -109,7 +110,7 @@ TRestRawSignalToSignalProcess::TRestRawSignalToSignalProcess(char* cfgFileName) 
 ///
 TRestRawSignalToSignalProcess::~TRestRawSignalToSignalProcess() {
     delete fOutputSignalEvent;
-    delete fInputSignalEvent;
+    delete fInputEvent;
 }
 
 ///////////////////////////////////////////////
@@ -161,6 +162,8 @@ void TRestRawSignalToSignalProcess::BeginOfEventProcess() { fOutputSignalEvent->
 ///
 TRestEvent* TRestRawSignalToSignalProcess::ProcessEvent(TRestEvent* evInput) {
     fInputSignalEvent = (TRestRawSignalEvent*)evInput;
+    fOutputSignalEvent->Initialize();
+    fOutputSignalEvent->SetEventInfo(fInputSignalEvent);
 
     for (int n = 0; n < fInputSignalEvent->GetNumberOfSignals(); n++) {
         TRestSignal sgnl;
@@ -182,7 +185,9 @@ TRestEvent* TRestRawSignalToSignalProcess::ProcessEvent(TRestEvent* evInput) {
 /// TRestRawSignalToSignalProcess metadata section
 ///
 void TRestRawSignalToSignalProcess::InitFromConfigFile() {
-    fSampling = GetDblParameterWithUnits("sampling");
-    fTriggerStarts = GetDblParameterWithUnits("triggerStarts");
+    fSampling = GetDblParameterWithUnits("sampling", 1.);
+    fTriggerStarts = GetDblParameterWithUnits("triggerStarts", 0.);
     fGain = StringToDouble(GetParameter("gain", "1"));
+    if (!(fSampling > 0 && fGain > 0))
+        throw std::invalid_argument("RawSignalToSignal requires positive sampling and gain");
 }

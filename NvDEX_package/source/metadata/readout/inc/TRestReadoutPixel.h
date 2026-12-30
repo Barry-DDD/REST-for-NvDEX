@@ -42,9 +42,9 @@ class TRestReadoutPixel : public TObject {
     Double_t fRotation;  ///< The pixel rotation angle in degrees, rotation with
                          ///< axis at the origin position.
 
-    Bool_t fTriangle;  ///< The type of the pixel : false is rectangular, true is
-                       ///< triangle
+    Bool_t fTriangle;  ///< Right triangle with legs along the local axes.
 
+    Bool_t fHexagonal = true;  ///< Legacy NvDEx pixels are hexagons.
     Bool_t fIsStrip;  ///< The type of the readout : false is pixel, true is strip;
 
     void Initialize();
@@ -77,6 +77,9 @@ class TRestReadoutPixel : public TObject {
 
     Bool_t GetStrip() const { return fIsStrip; }
 
+    Bool_t IsHexagonal() const { return fHexagonal && !fTriangle && !fIsStrip; }
+    void SetHexagonal(Bool_t value) { fHexagonal = value; }
+    Int_t GetNumberOfVertices() const { return fTriangle ? 3 : IsHexagonal() ? 6 : 4; }
     TVector2 GetCenter() const;
 
     TVector2 GetVertex(int n) const;
@@ -125,6 +128,6 @@ class TRestReadoutPixel : public TObject {
     // Destructor
     virtual ~TRestReadoutPixel();
 
-    ClassDef(TRestReadoutPixel, 5);
+    ClassDef(TRestReadoutPixel, 6);
 };
 #endif

@@ -62,6 +62,9 @@ class TRestSignalToRawSignalProcess : public TRestEventProcess {
 
     /// This parameter is used by integralWindow trigger mode to define the
     /// acquisition window.
+    Double_t fTriggerTime = 0;  ///< fixed trigger in us
+    Int_t fTriggerWindow = 256;  ///< samples
+    Double_t fAdcMin = -32768, fAdcMax = 32767;
     Double_t fIntegralThreshold;
 
    public:
@@ -77,7 +80,7 @@ class TRestSignalToRawSignalProcess : public TRestEventProcess {
         metadata << "Sampling time : " << fSampling << " us" << endl;
         metadata << "Points per channel : " << fNPoints << endl;
         metadata << "Trigger mode : " << fTriggerMode << endl;
-        metadata << "Trigger delay : " << fTriggerDelay << " time units" << endl;
+        metadata << "Trigger delay : " << fTriggerDelay << " samples" << endl;
         metadata << "ADC gain : " << fGain << endl;
         metadata << "Integral threshold : " << fIntegralThreshold << endl;
 
@@ -97,6 +100,6 @@ class TRestSignalToRawSignalProcess : public TRestEventProcess {
     // Destructor
     ~TRestSignalToRawSignalProcess();
 
-    ClassDef(TRestSignalToRawSignalProcess, 2);
+    ClassDef(TRestSignalToRawSignalProcess, 3);
 };
 #endif

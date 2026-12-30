@@ -76,6 +76,7 @@ Double_t TRestReadoutMapping::GetY(Int_t nodeY) { return (fNetSizeY / fNodesY) *
 Int_t TRestReadoutMapping::GetNodeX(Double_t x) {
     // cout << x << " : " << fNetSizeX << " : " << fNodesX << endl;
     Int_t nX = (Int_t)((x / fNetSizeX) * fNodesX);
+    if (nX < 0) return 0;
     if (nX >= fNodesX) return fNodesX - 1;
     return nX;
 }
@@ -85,6 +86,7 @@ Int_t TRestReadoutMapping::GetNodeX(Double_t x) {
 ///
 Int_t TRestReadoutMapping::GetNodeY(Double_t y) {
     Int_t nY = (Int_t)((y / fNetSizeY) * fNodesY);
+    if (nY < 0) return 0;
     if (nY >= fNodesY) return fNodesY - 1;
     return nY;
 }

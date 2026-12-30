@@ -68,7 +68,7 @@ int REST_ViewReadout(TString rootFile, TString name = "", Int_t plane = 0) {
         Double_t x[7];
         Double_t y[7];
 
-        for (int v = 0; v < 7; v++) {
+        for (int v = 0; v <= module->GetNumberOfVertices(); v++) {
             x[v] = module->GetVertex(v).X();
             y[v] = module->GetVertex(v).Y();
 
@@ -77,7 +77,7 @@ int REST_ViewReadout(TString rootFile, TString name = "", Int_t plane = 0) {
             if (x[v] > xmax) xmax = x[v];
             if (y[v] > ymax) ymax = y[v];
         }
-        modGraph[modGraphID] = new TGraph(7, x, y);
+        modGraph[modGraphID] = new TGraph(module->GetNumberOfVertices() + 1, x, y);
 
         modGraph[modGraphID]->SetLineColor(kBlack);
         modGraph[modGraphID]->SetLineWidth(2);
@@ -97,11 +97,11 @@ int REST_ViewReadout(TString rootFile, TString name = "", Int_t plane = 0) {
                 xCH[px] = module->GetPixelCenter(&(*module)[ch][px]).X();
                 yCH[px] = module->GetPixelCenter(&(*module)[ch][px]).Y();
 
-                for (int v = 0; v < 7; v++) {
+                for (int v = 0; v <= module->GetChannel(ch)->GetPixel(px)->GetNumberOfVertices(); v++) {
                     x[v] = module->GetPixelVertex(&(*module)[ch][px], v).X();
                     y[v] = module->GetPixelVertex(&(*module)[ch][px], v).Y();
                 }
-                pixelGraph[graph] = new TGraph(7, x, y);
+                pixelGraph[graph] = new TGraph(module->GetChannel(ch)->GetPixel(px)->GetNumberOfVertices() + 1, x, y);
 
                 pixelGraph[graph]->SetLineColor(kRed);
                 pixelGraph[graph]->SetLineWidth(2);

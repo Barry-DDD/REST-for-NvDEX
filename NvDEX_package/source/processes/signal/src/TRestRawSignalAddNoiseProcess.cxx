@@ -1,3 +1,5 @@
+#include <TRandom3.h>
+#include <stdexcept>
 ///______________________________________________________________________________
 ///______________________________________________________________________________
 ///______________________________________________________________________________
@@ -36,7 +38,7 @@ TRestRawSignalAddNoiseProcess::TRestRawSignalAddNoiseProcess(char* cfgFileName) 
 //______________________________________________________________________________
 TRestRawSignalAddNoiseProcess::~TRestRawSignalAddNoiseProcess() {
     delete fOutputSignalEvent;
-    delete fInputSignalEvent;
+    delete fInputEvent;
     // TRestRawSignalAddNoiseProcess destructor
 }
 
@@ -87,48 +89,18 @@ TRestEvent* TRestRawSignalAddNoiseProcess::ProcessEvent(TRestEvent* evInput) {
 
     if (fInputSignalEvent->GetNumberOfSignals() <= 0) return NULL;
 
-    for (int n = 0; n < fInputSignalEvent->GetNumberOfSignals(); n++) {
-        TRestRawSignal noiseSignal;
-
-        // Asign ID and add noise
-        fInputSignalEvent->GetSignal(n)->GetWhiteNoiseSignal(&noiseSignal, fNoiseMean, fNoiseLevel);
-        noiseSignal.SetSignalID(fInputSignalEvent->GetSignal(n)->GetSignalID());
-
-        fOutputSignalEvent->AddSignal(noiseSignal);
+    fOutputSignalEvent->Initialize();
+    fOutputSignalEvent->SetEventInfo(fInputSignalEvent);
+    const UInt_t seed = fSeed ? fSeed + static_cast<UInt_t>(evInput->GetID()) : 0;
+    TRandom3 random(seed);
+    for (int n = 0; n < fInputSignalEvent->GetNumberOfSignals(); ++n) {
+        auto* input = fInputSignalEvent->GetSignal(n);
+        TRestRawSignal noisy;
+        noisy.SetSignalID(input->GetSignalID());
+        for (int i = 0; i < input->GetNumberOfPoints(); ++i)
+            noisy.AddPoint(input->GetData(i) + random.Gaus(fNoiseMean, fNoiseLevel));
+        fOutputSignalEvent->AddSignal(noisy);
     }
-    // Draw Signals in every channels
-    for (int n = 0; n < fOutputSignalEvent->GetNumberOfSignals(); n++) {
-        TRestRawSignal outSignal = *fOutputSignalEvent->GetSignal(n);
-        Int_t nBins = outSignal.GetNumberOfPoints();
-        std::vector<double> x(nBins);
-        for (int i = 0; i < nBins; i++) {
-            x[i] = i* 0.004; 
-        }
-        std::vector<double> out(nBins);
-        for (int i = 0; i < nBins; i++) {
-            out[i] = outSignal.GetData(i);
-        }
-
-        
-
-
-        // if (n<50)
-        // {   
-            TCanvas *c1 = new TCanvas(Form("c1_%d", n), Form("c1_%d", n), 800, 600);
-            TGraph *graph1 = new TGraph(nBins, &x[0], &out[0]);
-            graph1->SetTitle(" ");
-            graph1->GetXaxis()->SetTitle("Time/s");
-            graph1->GetYaxis()->SetTitle("U/mV");
-            // graph1->GetYaxis()->SetRangeUser(700, 1300);
-            // graph1->GetXaxis()->SetRangeUser(2.8, 3.6);
-            graph1->Draw("AL");
-            c1->Draw();
-            c1->SaveAs(Form("/home/rest/rest_workspace/TEST/signalshaping/SignalAddnoise_%d.png", n));
-        // }
-
-    }
-
-
     return fOutputSignalEvent;
 }
 
@@ -147,6 +119,8 @@ void TRestRawSignalAddNoiseProcess::EndProcess() {
 
 //______________________________________________________________________________
 void TRestRawSignalAddNoiseProcess::InitFromConfigFile() {
-    fNoiseMean = StringToDouble(GetParameter("noiseMean"));
-    fNoiseLevel = StringToDouble(GetParameter("noiseLevel"));
+    fNoiseMean = StringToDouble(GetParameter("noiseMean", "0"));
+    fNoiseLevel = StringToDouble(GetParameter("noiseLevel", "1"));
+    fSeed = StringToInteger(GetParameter("seed", "0"));
+    if (!(fNoiseLevel >= 0)) throw std::invalid_argument("noiseLevel must be non-negative");
 }

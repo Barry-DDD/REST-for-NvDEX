@@ -62,181 +62,48 @@ TRestReadoutPixel::~TRestReadoutPixel() {}
 ///////////////////////////////////////////////
 /// \brief Initializes the pixel members
 ///
-void TRestReadoutPixel::Initialize() {}
+void TRestReadoutPixel::Initialize() {
+    fPixelOriginX = fPixelOriginY = fPixelSizeX = fPixelSizeY = fRotation = 0;
+    fTriangle = fIsStrip = false;
+    fHexagonal = true;
+}
 
-///////////////////////////////////////////////
-/// \brief Returns the center TVector2 position of the pixel
-///
 TVector2 TRestReadoutPixel::GetCenter() const {
-    TVector2 center(0, 0);
-    TVector2 origin(fPixelOriginX, fPixelOriginY);
-    TVector2 opositeVertex = GetVertex(5);
-    // cout << "Origin: " << origin.X() << " " << origin.Y() << ", Opposite Vertex: " << opositeVertex.X() << " " << opositeVertex.Y() << endl;
-
-    center = (origin + opositeVertex) / 2.;
-
-    return center;
-    //*/
+    const TVector2 local = GetTriangle() ? TVector2(fPixelSizeX / 3, fPixelSizeY / 3)
+                          : IsHexagonal() ? TVector2(fPixelSizeX / 2, sqrt(3.) * fPixelSizeX / 2)
+                                          : TVector2(fPixelSizeX / 2, fPixelSizeY / 2);
+    return GetOrigin() + local.Rotate(fRotation * TMath::DegToRad());
 }
 
-///////////////////////////////////////////////
-/// \brief Returns the specified pixel vertex position
-///
-/// \param n A value between 0-3 definning the vertex position to be returned.
-///
-// TVector2 TRestReadoutPixel::GetVertex(int n) const {
-//     TVector2 vertex(0, 0);
-//     TVector2 origin(fPixelOriginX, fPixelOriginY);
-
-//     if (n % 4 == 0)
-//         return origin;
-//     else if (n % 4 == 1) {
-//         vertex.Set(fPixelSizeX, 0);
-//         vertex = vertex.Rotate(fRotation * TMath::Pi() / 180.);
-
-//         vertex = vertex + origin;
-//     } else if (n % 4 == 2) {
-//         vertex.Set(fPixelSizeX, fPixelSizeY);
-//         vertex = vertex.Rotate(fRotation * TMath::Pi() / 180.);
-
-//         vertex = vertex + origin;
-//     } else if (n % 4 == 3) {
-//         vertex.Set(0, fPixelSizeY);
-//         vertex = vertex.Rotate(fRotation * TMath::Pi() / 180.);
-
-//         vertex = vertex + origin;
-//     }
-//     return vertex;
-// }
 TVector2 TRestReadoutPixel::GetVertex(int n) const {
-    TVector2 vertex(0, 0);
-    TVector2 origin(fPixelOriginX, fPixelOriginY);
-
-    if (n % 6 == 2)
-        return origin;
-    else if (n % 6 == 3) {
-        vertex.Set(fPixelSizeX, 0);
-        vertex = vertex.Rotate(fRotation * TMath::Pi() / 180.);
-
-        vertex = vertex + origin;
-    } else if (n % 6 == 4) {
-        vertex.Set(fPixelSizeX + 0.5 * fPixelSizeX, 0.5 * TMath::Sqrt(3) * fPixelSizeX);
-        vertex = vertex.Rotate(fRotation * TMath::Pi() / 180.);
-
-        vertex = vertex + origin;
-    } else if (n % 6 == 5) {
-        vertex.Set(fPixelSizeX, TMath::Sqrt(3) * fPixelSizeX);
-        vertex = vertex.Rotate(fRotation * TMath::Pi() / 180.);
-
-        vertex = vertex + origin;
-    } else if (n % 6 == 0) {
-        vertex.Set(0, TMath::Sqrt(3) * fPixelSizeX);
-        vertex = vertex.Rotate(fRotation * TMath::Pi() / 180.);
-
-        vertex = vertex + origin;
-    } else if (n % 6 == 1) {
-        vertex.Set(-0.5 * fPixelSizeX, 0.5 * TMath::Sqrt(3) * fPixelSizeX);
-        vertex = vertex.Rotate(fRotation * TMath::Pi() / 180.);
-
-        // cout << "origin: " << origin.X() << " : " << origin.Y() << endl;
-        vertex = vertex + origin;
-    }
-
-    return vertex;
+    const double x = fPixelSizeX;
+    const double y = fPixelSizeY;
+    const double h = sqrt(3.) * x / 2;
+    // Keep the original NvDEx hexagon numbering, with the RML origin at vertex 2.
+    const TVector2 hex[] = {{0, 2*h}, {-x/2, h}, {0, 0}, {x, 0}, {1.5*x, h}, {x, 2*h}};
+    const TVector2 rect[] = {{0, 0}, {x, 0}, {x, y}, {0, y}};
+    const TVector2 triangle[] = {{0, 0}, {x, 0}, {0, y}};
+    const TVector2* vertices = GetTriangle() ? triangle : IsHexagonal() ? hex : rect;
+    return GetOrigin() + vertices[n % GetNumberOfVertices()].Rotate(fRotation * TMath::DegToRad());
 }
-// TVector2 TRestReadoutPixel::GetVertex(int n) const {
-//     TVector2 vertex(0, 0);
-//     TVector2 origin(fPixelOriginX, fPixelOriginY);
 
-//     if (n % 6 == 0)
-//         return origin;
-//     else if (n % 6 == 1) {
-//         vertex.Set(0.5 * TMath::Sqrt(3) * fPixelSizeX, -0.5 * fPixelSizeX);
-//         vertex = vertex.Rotate(fRotation * TMath::Pi() / 180.);
-
-//         vertex = vertex + origin;
-//     } else if (n % 6 == 2) {
-//         vertex.Set(TMath::Sqrt(3) * fPixelSizeX, 0);
-//         vertex = vertex.Rotate(fRotation * TMath::Pi() / 180.);
-
-//         vertex = vertex + origin;
-//     } else if (n % 6 == 3) {
-//         vertex.Set(TMath::Sqrt(3) * fPixelSizeX,fPixelSizeX);
-//         vertex = vertex.Rotate(fRotation * TMath::Pi() / 180.);
-
-//         vertex = vertex + origin;
-//     } else if (n % 6 == 4) {
-//         vertex.Set((TMath::Sqrt(3) + 0.5)* fPixelSizeX,TMath::Sqrt(3)/2* fPixelSizeX);
-//         vertex = vertex.Rotate(fRotation * TMath::Pi() / 180.);
-
-//         vertex = vertex + origin;
-//     } else if (n % 6 == 5) {
-//         vertex.Set(0, fPixelSizeX);
-//         vertex = vertex.Rotate(fRotation * TMath::Pi() / 180.);
-//         vertex = vertex + origin;
-//     }
-
-//     return vertex;
-// }
-
-///////////////////////////////////////////////
-/// \brief Determines if a given *x,y* coordinates are found inside the pixel.
-/// The coordinates are referenced to the readout module system.
-///
 Bool_t TRestReadoutPixel::isInside(Double_t x, Double_t y) {
-    TVector2 pos(x, y);
-    return isInside(pos);
+    return isInside(TVector2(x, y));
 }
 
-///////////////////////////////////////////////
-/// \brief Determines if a given TVector2 *pos* coordinates are found inside
-/// the pixel. The coordinates are referenced to the readout module system.
-///
-// Bool_t TRestReadoutPixel::isInside(TVector2 pos) {
-//     pos = TransformToPixelCoordinates(pos);
-//     Double_t const x = pos.X();
-//     if (pos.X() >= -delta && pos.X() <= fPixelSizeX + delta)  // Condition on X untouched
-//     {
-//         if (fTriangle && pos.Y() >= -delta &&
-//             pos.Y() <= fPixelSizeY + delta -
-//                            x * (fPixelSizeY / fPixelSizeX))  // if triangle, third condition depends on x
-//             return true;
-//         if (!fTriangle && pos.Y() >= -delta &&
-//             pos.Y() <= fPixelSizeY + delta)  // for a normal rectangular pixel, same
-//                                              // simple conditions
-//             return true;
-//     }
-//     return false;
-// }
 Bool_t TRestReadoutPixel::isInside(TVector2 pos) {
-    pos = TransformToPixelCoordinates(pos);
-    Double_t posX1 = pos.X();
-    Double_t posY1 = pos.Y();
-    Double_t posX2 = 0.5 * posX1 + 0.5 * TMath::Sqrt(3) * posY1;
-    Double_t posY2 = -0.5 * TMath::Sqrt(3) * posX1 + 0.5 * posY1;
-    Double_t posX3 = -0.5 * posX1 + 0.5 * TMath::Sqrt(3) * posY2;
-    Double_t posY3 = -0.5 * TMath::Sqrt(3) * posX2 - 0.5 * posY2;
-    // cout<<"pos1:("<< posX1 <<","<<posY1<<")"<<endl;
-    // cout<<"Y1="<<fPixelSizeX * TMath::Sqrt(3)<<endl;
-    // cout<<"pos2:("<< posX2 <<","<<posY2<<")"<<endl;
-    // cout<<"Y2="<<-0.5 * fPixelSizeX * TMath::Sqrt(3)<<"Y3="<<0.5 * fPixelSizeX * TMath::Sqrt(3)<<endl;
-    // cout<<"pos3:("<< posX3 <<","<<posY3<<")"<<endl;
-    // cout<<"Y4="<<-fPixelSizeX * TMath::Sqrt(3)<<endl;
-    if (posY1 >= 0 && posY1 <= fPixelSizeX * TMath::Sqrt(3)) {
-        if (posY2 >= -0.5 * fPixelSizeX * TMath::Sqrt(3) && posY2 <= 0.5 * fPixelSizeX * TMath::Sqrt(3)) {
-            if (posY3 >= -fPixelSizeX * TMath::Sqrt(3) && posY3 <= 0) {
-                return true;
-            }
-        }
+    const TVector2 local = TransformToPixelCoordinates(pos);
+    const double x = local.X(), y = local.Y();
+    const double eps = 1.e-9;
+    if (IsHexagonal()) {
+        const double h = sqrt(3.) * fPixelSizeX / 2;
+        const double dx = std::abs(x - fPixelSizeX / 2), dy = std::abs(y - h);
+        return dy <= h + eps && dx + dy / sqrt(3.) <= fPixelSizeX + eps;
     }
-    return false;
+    if (x < -eps || y < -eps || x > fPixelSizeX + eps || y > fPixelSizeY + eps) return false;
+    return !GetTriangle() || x / fPixelSizeX + y / fPixelSizeY <= 1 + eps;
 }
 
-///////////////////////////////////////////////
-/// \brief Transforms the coordinates given in a TVector2 to the internal
-/// pixel coordinate system. The coordinates are referenced to the readout
-/// module system.
-///
 TVector2 TRestReadoutPixel::TransformToPixelCoordinates(TVector2 p) {
     TVector2 pos(p.X() - fPixelOriginX, p.Y() - fPixelOriginY);
     pos = pos.Rotate(-fRotation * TMath::Pi() / 180.);

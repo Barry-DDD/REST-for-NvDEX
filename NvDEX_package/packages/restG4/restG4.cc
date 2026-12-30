@@ -1,3 +1,4 @@
+#include <cstring>
 // REST G4 main program. restG4.cc
 //
 // Author : J. Galan
@@ -85,6 +86,10 @@ int main(int argc, char** argv) {
     cout << "no input config file" << endl;
     cout << "usage : " << argv[0] << " config_file [section_name]" << endl;
     return -1;
+  }
+  if (std::strlen(argv[1]) >= sizeof(inputConfigFile) || (argc >= 3 && std::strlen(argv[2]) >= sizeof(restG4Name))) {
+    std::cerr << "Config path or section name too long" << std::endl;
+    return 1;
   }
   if (argc >= 2) sprintf(inputConfigFile, "%s", argv[1]);
   if (argc >= 3) sprintf(restG4Name, "%s", argv[2]);
@@ -407,6 +412,7 @@ int main(int argc, char** argv) {
 
   // restRun->CloseOutputFile();
 
+  const std::string gdmlFile = restG4Metadata->Get_GDML_Filename().Data();
   TString Filename = restRun->GetOutputFileName();
 
   restRun->CloseFile();
@@ -427,7 +433,7 @@ int main(int argc, char** argv) {
     // (string)restG4Metadata->Get_GDML_Filename() + " " +
     // (string)restG4Metadata->Get_GDML_Filename() + "_").c_str());
     GdmlPreprocessor* p = new GdmlPreprocessor();
-    p->Load((string)restG4Metadata->Get_GDML_Filename());
+    p->Load(gdmlFile);
     TGeoManager* geo2 = p->CreateGeoM();
 
     f1->cd();

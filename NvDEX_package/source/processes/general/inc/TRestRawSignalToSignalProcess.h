@@ -50,7 +50,7 @@ class TRestRawSignalToSignalProcess : public TRestEventProcess {
     Double_t fSampling;
 
     /// The corresponding time of the first bin inside the raw signal
-    Int_t fTriggerStarts;
+    Double_t fTriggerStarts;
 
     /// A factor the data values will be multiplied by at the output signal.
     Double_t fGain;
@@ -85,6 +85,6 @@ class TRestRawSignalToSignalProcess : public TRestEventProcess {
     // Destructor
     ~TRestRawSignalToSignalProcess();
 
-    ClassDef(TRestRawSignalToSignalProcess, 1);
+    ClassDef(TRestRawSignalToSignalProcess, 2);
 };
 #endif
