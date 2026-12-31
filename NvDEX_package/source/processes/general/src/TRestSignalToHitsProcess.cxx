@@ -269,10 +269,329 @@ bool TRestSignalToHitsProcess::FitPeaks(const std::vector<double>& samples, cons
     return true;
 }
 
+
+namespace {
+// NvDEx autoFitting. Times are sample indices, distances in this solver are mm.
+// Every object below lives for a single event, with no global fit state.
+struct IonTrace {
+    int id, plane, module, channel;
+    double x, y, z, direction, depth, noise, snr;
+    vector<double> raw;
+    vector<double> anchor;
+};
+
+
+struct IonReference {
+    int neighbours = 0, count = 0;
+    double fast = 0, slow = 0, origin = 0;
+};
+
+IonReference GetIonReference(const IonTrace& c, const vector<IonTrace>& traces, double ratio) {
+    vector<pair<double, const IonTrace*> > nearby;
+    vector<double> times;
+    for (const auto& d : traces) {
+        if (d.plane != c.plane || d.id == c.id || d.anchor.empty() || d.snr < 12) continue;
+        const auto& p = d.anchor;
+        const double fraction = p[0] / (p[0] + p[1]);
+        if (fraction < .12 || fraction > .60) continue;
+        times.push_back(p[2] - ratio * (p[3] - p[2]));
+        const double distance = hypot(c.x - d.x, c.y - d.y);
+        if (distance <= 24.01) nearby.emplace_back(distance, &d);
+    }
+    typedef pair<double, const IonTrace*> Neighbour;
+    sort(nearby.begin(), nearby.end(), [](const Neighbour& a, const Neighbour& b) {
+        if (a.first != b.first) return a.first < b.first;
+        return a.second->id < b.second->id;
+    });
+    if (nearby.size() > 6) nearby.resize(6);
+    IonReference result;
+    result.count = times.size();
+    result.neighbours = nearby.size();
+    if (result.count < 3 && result.neighbours) times.clear();
+    for (const auto& d : nearby) {
+        const auto& p = d.second->anchor;
+        result.fast += p[2];
+        result.slow += p[3];
+        if (result.count < 3) times.push_back(p[2] - ratio * (p[3] - p[2]));
+    }
+    if (result.neighbours) {
+        result.fast /= result.neighbours;
+        result.slow /= result.neighbours;
+    }
+    if (!times.empty()) {
+        sort(times.begin(), times.end());
+        const size_t n = times.size();
+        result.origin = .5 * (times[n / 2] + times[(n - 1) / 2]);
+    }
+    return result;
+}
+
+struct IonSolution {
+    double t[4] = {}, a[4] = {};
+    double rss = numeric_limits<double>::infinity();
+    double charge(int j = 0) const { return a[j] + a[j + 1]; }
+    double gap(int j = 0) const { return t[j + 1] - t[j]; }
+};
+
+class IonWaveformFit {
+    const IonTrace& trace;
+    const IonReference ref;
+    const double dt, tau, v5, v6, d5, d6, mm;
+    const int first, last;
+    int lo, hi, peak;
+    double norm;
+    vector<double> decay, xy, gram;
+    struct Column {
+        int start, end;
+        double tail, dot;
+        vector<double> edge;
+    } columns[4];
+
+    // The two models share the same interval. Cache the exponential tail
+    // products so only the Gaussian transition needs an erfc evaluation.
+    void prepare() {
+        lo = max(0, peak - 220);
+        hi = min(int(trace.raw.size()), peak + 400);
+        norm = 0;
+        decay.resize(hi);
+        xy.resize(hi + 1);
+        gram.resize(hi + 1);
+        for (int k = hi - 1; k >= lo; --k) {
+            decay[k] = exp(-(k - lo) / tau);
+            norm += trace.raw[k] * trace.raw[k];
+            xy[k] = xy[k + 1] + decay[k] * trace.raw[k];
+            gram[k] = gram[k + 1] + decay[k] * decay[k];
+        }
+    }
+
+    void makeColumn(Column& c, double time, double width) {
+        c.start = max(lo, int(floor(time + .5 - 9 * width)));
+        c.end = min(hi, int(ceil(time + .5 + 9 * width)));
+        c.edge.resize(c.end - c.start);
+        c.tail = exp(.5 * pow(width / tau, 2) + (time + .5 - lo) / tau);
+        c.dot = c.tail * xy[c.end];
+        for (int k = c.start; k < c.end; ++k) {
+            const double z = (width / tau - (k - time - .5) / width) / sqrt(2.);
+            const double value = .5 * c.tail * decay[k] * erfc(z);
+            c.edge[k - c.start] = value;
+            c.dot += value * trace.raw[k];
+        }
+    }
+
+    double product(const Column& a, const Column& b) const {
+        const int end = max(a.end, b.end);
+        double total = gram[end] * a.tail * b.tail;
+        for (int k = max(a.start, b.start); k < end; ++k)
+            total += (k < a.end ? a.edge[k - a.start] : a.tail * decay[k]) *
+                     (k < b.end ? b.edge[k - b.start] : b.tail * decay[k]);
+        return total;
+    }
+
+    // Variable projection: for fixed times solve the nonnegative amplitude
+    // problem. At most four components, so all active subsets are inexpensive.
+    void evaluate(IonSolution& fit, int n) {
+        fit.rss = numeric_limits<double>::infinity();
+        for (int j = 0; j < n; j += 2) {
+            const double length = fit.gap(j) * mm / cmTomm;
+            if (length < .1 || length > trace.depth / cmTomm ||
+                fit.t[j] < max(first - 2, lo + 2) || fit.t[j + 1] > min(last, hi - 8)) return;
+            makeColumn(columns[j], fit.t[j], sqrt(2 * d5 * length / v5) / v5 / dt);
+            makeColumn(columns[j + 1], fit.t[j + 1], sqrt(2 * d6 * length / v6) / v6 / dt);
+        }
+        double matrix[4][4];
+        for (int i = 0; i < n; ++i)
+            for (int j = 0; j <= i; ++j)
+                matrix[i][j] = matrix[j][i] = product(columns[i], columns[j]);
+        for (int mask = (1 << n) - 1; mask > 0; --mask) {
+            int index[4], m = 0;
+            for (int i = 0; i < n; ++i)
+                if (mask & (1 << i)) index[m++] = i;
+            double mat[4][5], amplitude[4] = {};
+            for (int i = 0; i < m; ++i) {
+                for (int j = 0; j < m; ++j) mat[i][j] = matrix[index[i]][index[j]];
+                mat[i][m] = columns[index[i]].dot;
+            }
+            bool valid = true;
+            for (int i = 0; i < m; ++i) {
+                if (mat[i][i] < 1.e-9) { valid = false; break; }
+                for (int j = i + 1; j < m; ++j) {
+                    const double factor = mat[j][i] / mat[i][i];
+                    for (int k = i + 1; k <= m; ++k) mat[j][k] -= factor * mat[i][k];
+                }
+            }
+            if (!valid) continue;
+            double cost = norm;
+            for (int i = m - 1; i >= 0; --i) {
+                double b = mat[i][m];
+                for (int j = i + 1; j < m; ++j) b -= mat[i][j] * amplitude[index[j]];
+                const double u = b / mat[i][i];
+                if (u < 0) { valid = false; break; }
+                amplitude[index[i]] = u;
+                cost -= u * columns[index[i]].dot;
+            }
+            if (!valid) continue;
+            if (cost < fit.rss) {
+                fit.rss = cost;
+                copy(amplitude, amplitude + 4, fit.a);
+            }
+            if (m == n) break;
+        }
+    }
+
+    IonSolution optimize(IonSolution fit, int n) {
+        evaluate(fit, n);
+        if (!isfinite(fit.rss)) return fit;
+        for (double step : {3., 1., .35, .12, .04, .013, .004}) {
+            for (int iteration = 0; iteration < 5; ++iteration) {
+                const double initial = fit.rss;
+                for (int i = 0; i < n; ++i) {
+                    IonSolution up = fit, down = fit;
+                    up.t[i] += step;
+                    down.t[i] -= step;
+                    evaluate(up, n);
+                    evaluate(down, n);
+                    if (up.rss < fit.rss) fit = up;
+                    if (down.rss < fit.rss) fit = down;
+                }
+                if (initial - fit.rss < 1.e-7) break;
+            }
+        }
+        return fit;
+    }
+
+    double mismatch(const IonSolution& fit, int j) const {
+        if (!ref.count) return 0;
+        return fit.gap(j) * mm - cmTomm * dt * v6 * (fit.t[j + 1] - ref.origin);
+    }
+
+    double score(const IonSolution& fit, int n) const {
+        double value = fit.rss / (trace.noise * trace.noise);
+        for (int j = 0; j < n; j += 2) {
+            const double signal = n == 2 ? trace.snr : fit.charge(j) / trace.noise;
+            const double fraction = fit.a[j] / fit.charge(j);
+            value += pow(max(1., signal / 20), 2) *
+                     (min(pow(mismatch(fit, j) / 24., 2), 100.) + 5 * pow((fraction - .334) / .12, 2));
+        }
+        return value;
+    }
+
+    bool preferTwo(const IonSolution& single, const IonSolution& two) const {
+        const double gain = (single.rss - two.rss) / (trace.noise * trace.noise);
+        // Include the 12 ms boundary even when subtracting two large fitted times
+        // loses a few ulps. This tolerance is far below the 0.004-bin search step.
+        const double separation = abs(two.t[3] - two.t[1]);
+        if (gain <= 4 * log(double(hi - lo)) || separation < 3. - 1.e-9) return false;
+        if (min(two.charge(), two.charge(2)) <= 5 * trace.noise ||
+            *min_element(two.a, two.a + 4) <= trace.noise) return false;
+        const double dz = (mismatch(two, 0) * two.charge() + mismatch(two, 2) * two.charge(2)) /
+                          (two.charge() + two.charge(2));
+        return abs(dz) < 15;
+    }
+
+   public:
+    IonWaveformFit(const IonTrace& c, const IonReference& reference, double samplingUs, double decayUs,
+                   double fastV, double slowV, double fastD, double slowD, int pretrigger)
+        : trace(c), ref(reference), dt(samplingUs * 1.e-6), tau(decayUs / samplingUs),
+          v5(fastV), v6(slowV), d5(fastD), d6(slowD), mm(cmTomm * dt / (1 / v6 - 1 / v5)),
+          first(max(4, pretrigger - 2)),
+          last(min(int(c.raw.size()) - 50, pretrigger + int(ceil(c.depth / (cmTomm * v6 * dt))) + 20)) {}
+
+    // NvDEx first-deposit trigger. Only initial guesses use smoothing.
+    int solve(IonSolution& best) {
+        if (last - first < 24) return 0;
+        const vector<double>& x = trace.raw;
+        vector<double> rise(last + 1);
+        double maximum = -numeric_limits<double>::infinity();
+        const int span = trace.snr < 12 ? 50 : 5;
+        peak = first;
+        for (int b = first; b <= last; ++b) {
+            const double value = accumulate(x.begin() + b, x.begin() + b + span, 0.);
+            if (value > maximum) { peak = b; maximum = value; }
+            for (int j = -1; j <= 1; ++j)
+                rise[b] += (j == 0 ? .6 : .2) * (x[b + j + 3] - exp(-6 / tau) * x[b + j - 3]);
+        }
+        if (trace.snr < 12 && ref.neighbours && abs(peak - ref.slow) > 145)
+            peak = min(last, max(first, int(round(ref.slow))));
+        prepare();
+        vector<int> indices, top;
+        for (int k = max(first, peak - 185); k <= min(last, peak + 80); ++k) indices.push_back(k);
+        sort(indices.begin(), indices.end(), [&](int a, int b) { return rise[a] > rise[b]; });
+        for (int k : indices) {
+            bool separate = true;
+            for (int other : top) if (abs(k - other) < 6) separate = false;
+            if (separate) top.push_back(k);
+            if (top.size() == 4) break;
+        }
+        if (top.size() < 2) return 0;
+        const double t = top[0] - .5, u = top[1] - .5;
+        const double ratio = v6 / (v5 - v6);
+        const double maxGap = min(141.9, trace.depth / mm);
+        const auto gap = [&](double v) { return min(maxGap, max(.8, (v - ref.origin) / (ratio + 1))); };
+        double bestScore = numeric_limits<double>::infinity();
+        const auto single = [&](double a, double b) {
+            IonSolution fit;
+            fit.t[0] = a;
+            fit.t[1] = b;
+            fit = optimize(fit, 2);
+            if (!isfinite(fit.rss) || !(fit.charge() > 0)) return;
+            const double value = score(fit, 2);
+            if (value < bestScore) { best = fit; bestScore = value; }
+        };
+        single(min(t, u), max(t, u));
+        single(t - 7, t);
+        single(peak - 3, peak + 1);
+        if (ref.neighbours) single(ref.fast, ref.slow);
+        if (ref.count) {
+            single(t - gap(t), t);
+            single(peak - gap(peak), peak);
+            single(t, t + min(maxGap, gap(t) * (ratio + 1) / ratio));
+        }
+        if (!isfinite(bestScore)) single(max(peak - 6, first - 2), min(last, peak + 2));
+        if (!isfinite(bestScore)) return 0;
+
+        IonSolution two;
+        double twoScore = numeric_limits<double>::infinity();
+        const auto pairFit = [&](double a, double b, double c, double d) {
+            IonSolution fit;
+            fit.t[0] = a;
+            fit.t[1] = b;
+            fit.t[2] = c;
+            fit.t[3] = d;
+            fit = optimize(fit, 4);
+            if (!isfinite(fit.rss) || !(fit.charge() > 0 && fit.charge(2) > 0)) return;
+            const double value = score(fit, 4);
+            if (value < twoScore) { two = fit; twoScore = value; }
+        };
+        const double a = best.t[0], b = best.t[1];
+        for (double delta : {2., 6., 15.}) pairFit(a - delta, b - delta, a + delta, b + delta);
+        if (top.size() == 4) {
+            vector<int> p = top;
+            sort(p.begin(), p.end());
+            pairFit(p[0] - .5, p[1] - .5, p[2] - .5, p[3] - .5);
+            pairFit(p[0] - .5, p[2] - .5, p[1] - .5, p[3] - .5);
+        }
+        if (ref.count) {
+            pairFit(t - gap(t), t, u - gap(u), u);
+            for (size_t m = 1; m < min(top.size(), size_t(3)); ++m) {
+                const double v = top[m] - .5;
+                pairFit(a, b, v - gap(v), v);
+            }
+        }
+        if (isfinite(twoScore) && preferTwo(best, two)) {
+            best = two;
+            return 2;
+        }
+        return 1;
+    }
+};
+}  // namespace
+
 TRestEvent* TRestSignalToHitsProcess::ProcessEvent(TRestEvent* evInput) {
     fHitsEvent->Initialize();
     fSignalEvent = static_cast<TRestSignalEvent*>(evInput);
     fHitsEvent->SetEventInfo(fSignalEvent);
+    const bool automatic = fSignalToHitMethod == "autoFitting";
+    vector<IonTrace> traces;
     for (int n = 0; n < fSignalEvent->GetNumberOfSignals(); ++n) {
         auto* signal = fSignalEvent->GetSignal(n);
         int count = signal->GetNumberOfPoints();
@@ -342,6 +661,54 @@ TRestEvent* TRestSignalToHitsProcess::ProcessEvent(TRestEvent* evInput) {
             for (int i = 0; i < count; ++i) filtered[i] = waveform.GetData(i);
         }
         const auto peaks = FindPeaks(filtered);
+        if (automatic) {
+            IonTrace c;
+            c.id = signal->GetSignalID();
+            c.plane = planeID;
+            c.module = moduleID;
+            c.channel = channelID;
+            c.depth = plane->GetTotalDriftDistance();
+            c.x = x;
+            c.y = y;
+            c.z = z;
+            c.direction = direction;
+            c.noise = sqrt(inner_product(samples.begin(), samples.begin() + baselineCount,
+                                         samples.begin(), 0.) / baselineCount);
+            // Keep exact noiseless test pulses usable without dividing by zero.
+            c.noise = max(c.noise, 1.e-9);
+            c.snr = *maximum / c.noise;
+            c.raw.swap(samples);
+
+            // Pass 1: obtain references before fitting any neighbour-dependent signal.
+            // Changing the short search window must not affect the next channel.
+            if (c.snr >= 12 && (peaks.size() == 1 || peaks.size() == 2)) {
+                const auto anchor = [&](const vector<int>& p, bool shortWindow) {
+                    vector<double> f;
+                    if (p.size() != 2 || !FitPeaks(c.raw, p, f) || f.size() != 4) return false;
+                    const double depth = DriftDistanceCm(f[3] - f[2]) * cmTomm;
+                    if (!(depth > 0 && depth <= c.depth && f[0] + f[1] > 0)) return false;
+                    const double fraction = f[0] / (f[0] + f[1]);
+                    if (shortWindow && !(fraction > .18 && fraction < .52)) return false;
+                    c.anchor.swap(f);
+                    return true;
+                };
+                if (peaks.size() == 2) {
+                    anchor(peaks, false);
+                } else {
+                    struct RestoreWindow {
+                        int& setting;
+                        int previous;
+                        ~RestoreWindow() { setting = previous; }
+                    } restore = {fRiseHalfWindow, fRiseHalfWindow};
+                    for (int half : {3, 2, 4}) {
+                        fRiseHalfWindow = half;
+                        if (anchor(FindPeaks(filtered), true)) break;
+                    }
+                }
+            }
+            traces.push_back(std::move(c));
+            continue;
+        }
         if (peaks.size() < 2 || peaks.size() > 4) {
             if (fUnpairedPolicy == "onlyIntegral") integrate();
             continue;
@@ -363,6 +730,21 @@ TRestEvent* TRestSignalToHitsProcess::ProcessEvent(TRestEvent* evInput) {
             const double distance = DriftDistanceCm(parameters[i + 3] - parameters[i + 2]) * cmTomm;
             const double energy = (parameters[i] + parameters[i + 1]) * fChargeScale * fWvalue / 1000.;
             addHit(distance, energy);
+        }
+    }
+    // Pass 2: all eligible signals compete, including zero/one-peak traces.
+    for (const auto& trace : traces) {
+        const auto ref = GetIonReference(trace, traces, fVelocity6 / (fVelocity5 - fVelocity6));
+        IonWaveformFit fitter(trace, ref, fSamplingUs, fDecayUs, fVelocity5, fVelocity6,
+                              fDiffusion5, fDiffusion6, fBaselineSamples);
+        IonSolution solution;
+        const int pairs = fitter.solve(solution);
+        for (int j = 0; j < 2 * pairs; j += 2) {
+            const double distance = DriftDistanceCm(solution.gap(j)) * cmTomm;
+            const double en = solution.charge(j) * fChargeScale * fWvalue / 1000.;
+            if (!isfinite(distance) || !isfinite(en) || !(en > 0)) continue;
+            fHitsEvent->AddHit(trace.x, trace.y, trace.z + trace.direction * distance,
+                               en, 0, 0, trace.module, trace.channel);
         }
     }
     if (!fHitsEvent->GetNumberOfHits()) return nullptr;
@@ -447,7 +829,8 @@ void TRestSignalToHitsProcess::InitFromConfigFile()
     } else if (!calibration.empty()) {
         fIntegralCalibration = StringToDouble(calibration);
     }
-    if (fSignalToHitMethod != "fitting" && fSignalToHitMethod != "peakPair" && fSignalToHitMethod != "onlyIntegral")
+    if (fSignalToHitMethod != "autoFitting" && fSignalToHitMethod != "fitting" &&
+         fSignalToHitMethod != "peakPair" && fSignalToHitMethod != "onlyIntegral")
         throw std::invalid_argument("Unknown reconstruction method");
     if (fFitResponse != "response" && fFitResponse != "none")
         throw std::invalid_argument("fitResponse must be response or none");
@@ -460,6 +843,12 @@ void TRestSignalToHitsProcess::InitFromConfigFile()
         (fSignalToHitMethod != "onlyIntegral" && !(fVelocity5 > fVelocity6 && fVelocity6 > 0 &&
                                                   fDiffusion6 > 0 && fDiffusion5 > 0)))
         throw std::invalid_argument("Invalid signal reconstruction parameters");
+    // The search and selection thresholds were validated in 4 ms bins.
+    if (fSignalToHitMethod == "autoFitting" &&
+        (fFitResponse != "response" || fFilterType != "gaussian" || fPeakSearch != "rise" ||
+         abs(fSamplingUs - 4000.) > .001 || fBaselineSamples < 2 || fDecayUs < 2 * fSamplingUs))
+        throw std::invalid_argument("autoFitting expects 4 ms sampling, gaussian/rise search, a pretrigger "
+                                    "baseline and an exponential response with decay >= 2 samples");
     fEnergyRange = StringTo2DVector(GetParameter("EnergyRange", "(2395,2520)"));
     if (fEnergyRange.X() > fEnergyRange.Y()) throw std::invalid_argument("Invalid EnergyRange");
 }

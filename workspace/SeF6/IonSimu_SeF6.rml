@@ -80,14 +80,16 @@
     <addProcess type="TRestRawSignalToSignalProcess" name="rs2s" value="ON" units="us"
                 triggerStarts="-400000" sampling="4000" gain="1"/>
     <addProcess type="TRestSignalToHitsProcess" name="signalToHits" value="ON">
-      <!-- fitting, peakPair or onlyIntegral. A zero maxSamples uses the entire trace. -->
-      <parameter name="method" value="fitting"/>
+      <!-- autoFitting: multi-start one/two-pair fits on pedestal-subtracted data.
+           Use firstDeposit, 4 ms bins and baselineSamples equal to triggerDelay.
+           fitting retains the old peak-count selection. peakPair and onlyIntegral are unchanged. -->
+      <parameter name="method" value="autoFitting"/>
       <parameter name="baselineSamples" value="100"/>
       <parameter name="maxSamples" value="0"/>
       <!-- filterType=gaussian or fft, lowPassHz=0 bypasses filtering.
            threshold and prominence are fractions of the maximum after baseline subtraction.
            Time intervals are rounded to the nearest ADC bin. Unitless values are legacy bin counts.
-           unpairedPolicy=skip or onlyIntegral for unresolved peaks or failed fits. -->
+           For legacy fitting: unpairedPolicy=skip or onlyIntegral for unresolved peaks or failed fits. -->
       <parameter name="filterType" value="gaussian"/>
       <parameter name="lowPassHz" value="50"/>
       <!-- rise subtracts the decayed previous signal before peak finding.
